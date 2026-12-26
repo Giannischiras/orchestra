@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+/* Black, white and grey. The office is the only colourful thing on the page. */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-bg: light-dark(#ffffff, #161616);
+  --color-side: light-dark(#f8f8f8, #111111);
+  --color-panel2: light-dark(#f3f3f3, #242424);
+  --color-line: light-dark(#e2e2e2, #303030);
+  --color-ink: light-dark(#171717, #ededed);
+  --color-muted: light-dark(#666666, #a0a0a0);
+  --color-ok: light-dark(#1f7a45, #62c48b);
+  --color-bad: light-dark(#c2281d, #ff7b70);
+  --color-mine: #0b6bea; /* your messages */
+  --color-link: light-dark(#0b6bea, #6ea8ff); /* something new for you */
+  --color-term: #161616;
+  /* same as the outer walls, so the office fills its side of the page */
+  --color-wall: #17202a;
+}
+
+:root { color-scheme: light dark; }
+html, body, #root { height: 100%; }
+body { background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; }
+@layer base {
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+}
+canvas.pixel { image-rendering: pixelated; }
+.xterm { color-scheme: dark; }
+.xterm .xterm-viewport { background-color: transparent !important; }
+
+/* formatted answers in the chat */
+.answer { line-height: 1.6; overflow-wrap: anywhere; }
+.answer > * + * { margin-top: 0.75em; }
+.answer :is(h1, h2, h3, h4) { font-weight: 600; margin-top: 1.25em; }
+.answer h1 { font-size: 17px; }
+.answer h2 { font-size: 16px; }
+.answer ul { list-style: disc; padding-left: 1.4em; }
+.answer ol { list-style: decimal; padding-left: 1.6em; }
+.answer li + li { margin-top: 0.25em; }
+.answer a { text-decoration: underline; text-underline-offset: 3px; }
+.answer :not(pre) > code { font-family: var(--font-mono); font-size: 0.9em; background: var(--color-bg); padding: 0.1em 0.3em; border-radius: 3px; }
+.answer pre { background: var(--color-bg); padding: 10px 12px; border-radius: 4px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: normal; }
+.answer table { border-collapse: collapse; width: 100%; font-size: 13px; overflow-wrap: normal; }
+.answer :is(th, td) { text-align: left; vertical-align: top; padding: 7px 12px 7px 0; border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 15%, transparent); min-width: 90px; }
+.answer th { font-weight: 600; }
+.answer blockquote { border-left: 2px solid var(--color-muted); padding-left: 12px; color: var(--color-muted); }
+.answer hr { border-color: var(--color-line); }
+
+/* someone is typing */
+.dots { display: inline-flex; gap: 4px; padding: 5px 0; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-muted); animation: dot 1.2s infinite; }
+.dots i:nth-child(2) { animation-delay: 0.15s; }
+.dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes dot { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .dots i { animation: none; } }
+
+/* the message you came for from the search */
+@keyframes found {
+  0%, 40% { background: color-mix(in srgb, var(--color-link) 18%, transparent); }
+}
+.found { animation: found 2.5s ease-out; border-radius: 18px; }

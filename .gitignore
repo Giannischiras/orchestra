@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+.DS_Store
+Icon
+
+# private stuff
+.env
+.env.*
+!.env.example
+*.log
+.orchestra/
+.claude/
+.playwright-mcp/
+Icon?

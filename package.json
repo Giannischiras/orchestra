@@ -1,0 +1,22 @@
+{
+  "name": "orchestra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local web UI that runs your own Claude Code as a team of sub-agents and shows them working in a pixel-art office",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "build": "npm run build -w web",
+    "start": "npm run build && npm run start -w server",
+    "test": "npm test -w server",
+    "postinstall": "node scripts/fix-pty.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
