@@ -13,8 +13,8 @@ import { capital, jobsOf, TEAM, type Job } from './team'
 import type { Ask, Changes, DesignSet, Page, Presentation, Report, RunEvent, RunInfo } from './types'
 import { Memory, timeAgo } from './ui'
 
-const TABS = ['Team', 'Research', 'Changes', 'Preview', 'To do', 'Memory'] as const
-type Tab = (typeof TABS)[number]
+export const TABS = ['Team', 'Research', 'Changes', 'Preview', 'To do', 'Memory'] as const
+export type Tab = (typeof TABS)[number]
 
 const took = (ms: number) => {
   const s = Math.max(1, Math.round(ms / 1000))
@@ -166,8 +166,9 @@ function ResearchTab({ path, runs, runId, stamp, office, onPresent, onNote }: {
   )
 }
 
-/** beside the chat: the office, and under it what the team does, finds, changes and remembers */
-export function Panel({ path, runs, run, demo, events, asks, office, changes, onTag, onNote, onPresent, designs, onCompare }: {
+/** one thing about the project at a time: what the team does, finds, changes and remembers */
+export function Panel({ tab, path, runs, run, demo, events, asks, office, changes, onTag, onNote, onPresent, designs, onCompare }: {
+  tab: Tab
   path: string
   /** all chats of this project */
   runs: RunInfo[]
@@ -184,21 +185,14 @@ export function Panel({ path, runs, run, demo, events, asks, office, changes, on
   onNote: (note: string) => void
   onPresent: (p: Presentation) => void
 }) {
-  const [tab, setTab] = useState<Tab>('Team')
-  const files = changes?.files ?? 0
   const stamp = events.filter((e) => e.kind === 'agent_stop' || e.kind === 'presentation' || e.url).length
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="max-h-[62%] w-full shrink-0 bg-wall" style={{ aspectRatio: `${COLS * TILE} / ${VIEW_H}` }}>
-        <OfficeView office={office} onPick={onTag} />
-      </div>
-      <div role="tablist" className="flex h-11 shrink-0 gap-5 border-b border-line px-5">
-        {TABS.map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`-mb-px border-b-2 text-[13px] ${tab === t ? 'border-ink font-medium' : 'border-transparent text-muted hover:text-ink'}`}>
-            {t}{t === 'Changes' && files > 0 && ` ${files}`}
-          </button>
-        ))}
-      </div>
+      {tab === 'Team' && (
+        <div className="max-h-[55%] w-full shrink-0 bg-wall" style={{ aspectRatio: `${COLS * TILE} / ${VIEW_H}` }}>
+          <OfficeView office={office} onPick={onTag} />
+        </div>
+      )}
       <div role="tabpanel" className="min-h-0 flex-1 overflow-auto">
         {tab === 'Team' && <TeamTab run={run} events={events} asks={asks} office={office} onTag={onTag} />}
         {tab === 'Research' && <ResearchTab path={path} runs={runs} runId={demo ? undefined : run?.id} stamp={stamp} office={office} onPresent={onPresent} onNote={onNote} />}

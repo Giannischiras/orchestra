@@ -2,6 +2,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { insideRoot, isSecretPath } from './policy.js'
 
 export const MAX_FILE = 10 * 1024 * 1024
 const KINDS: { ext: string; type: string; is: (b: Buffer) => boolean }[] = [
@@ -32,4 +33,15 @@ export function readFile(repo: string, file: string): { type: string; data: stri
   const full = path.join(dirOf(repo), m[1])
   if (!fs.lstatSync(full, { throwIfNoEntry: false })?.isFile()) return
   return { type: KINDS.find((k) => k.ext === m[2])!.type, data: fs.readFileSync(full).toString('base64') }
+}
+
+/** a picture the team made in the project, for its presentation */
+export function readPicture(repo: string, file: string): { type: string; data: string } | undefined {
+  if (path.isAbsolute(file) || !insideRoot(repo, file) || isSecretPath(file)) return
+  const full = path.join(repo, file)
+  const st = fs.lstatSync(full, { throwIfNoEntry: false })
+  if (!st?.isFile() || st.size > MAX_FILE) return
+  const data = fs.readFileSync(full)
+  const kind = KINDS.find((k) => k.ext !== 'pdf' && k.is(data))
+  return kind && { type: kind.type, data: data.toString('base64') }
 }

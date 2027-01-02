@@ -18,6 +18,9 @@ export function asksTrust(out: string): boolean {
   return /trust(this|thefilesinthis)(repository|folder|project|workspace|directory)\?/i.test(text) && /Yes,Itrust/i.test(text)
 }
 
+/** Claude Code is past its first questions and shows the line where you type */
+export const atPrompt = (out: string) => /shift\+tabtocycle|\?forshortcuts/i.test(plain(out))
+
 /** which answer the ❯ is on now */
 export function selected(out: string): 'yes' | 'no' | null {
   const text = plain(out)

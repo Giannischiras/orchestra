@@ -7,6 +7,7 @@ export const TEAM = [
   { role: 'researcher', does: 'finds things out on the web' },
   { role: 'checker', does: 'checks that sources are right' },
   { role: 'architect', does: 'designs the change' },
+  { role: 'designer', does: 'makes it look good' },
   { role: 'coder', does: 'writes the code' },
   { role: 'tester', does: 'writes and runs tests' },
   { role: 'reviewer', does: 'looks for bugs' },
@@ -70,6 +71,7 @@ export function statusOf(run: RunInfo, events: RunEvent[], asks: Ask[]): { text:
   const alone = run.auto?.state === 'working' || run.auto?.state === 'wrapping'
   if (alone) return { text: run.auto!.paused ? 'Paused' : 'Working', working: !run.auto!.paused }
   // Claude Code's own helpers may still report after the turn ended, so only these count
+  if (!run.prompt) return { text: 'Ready', working: false }
   const last = events
     .filter((e) => ['run_start', 'prompt', 'message', 'tool', 'agent_start', 'notification'].includes(e.kind) || (e.kind === 'turn_end' && e.agentId === 'main'))
     .at(-1)

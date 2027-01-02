@@ -1,154 +1,205 @@
-import { useEffect, useRef, useState } from 'react'
-import { Avatar } from './Avatar'
-import type { Office } from './office/engine'
-import { capital, TEAM } from './team'
-import type { Presentation, PresentationItem } from './types'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { api } from './api'
+import type { Block, FlowNode, Presentation } from './types'
+import { errorText } from './ui'
 
-interface Slide {
-  title: string
-  who: string
-  body: React.ReactNode
+const EN = { research: 'Research', build: 'What we made', page: 'Contents', save: 'Save as PDF', ok: 'OK', gone: 'It disappears when you press OK. Save it if you want to keep it.', close: 'Close', notes: 'The team could not finish the presentation. These are its notes:', none: 'No notes.', picture: 'This picture is not there any more.', figure: 'Figure' }
+const EL: typeof EN = { research: 'Έρευνα', build: 'Τι φτιάξαμε', page: 'Περιεχόμενα', save: 'Αποθήκευση σε PDF', ok: 'OK', gone: 'Φεύγει μόλις πατήσεις OK. Αποθήκευσέ το αν θέλεις να το κρατήσεις.', close: 'Κλείσιμο', notes: 'Η ομάδα δεν πρόλαβε να τελειώσει την παρουσίαση. Αυτές είναι οι σημειώσεις της:', none: 'Δεν υπάρχουν σημειώσεις.', picture: 'Αυτή η εικόνα δεν υπάρχει πια.', figure: 'Εικόνα' }
+type Words = typeof EN
+
+/** text with **bold** and links */
+function Rich({ children, inline }: { children: string; inline?: boolean }) {
+  return (
+    <Markdown
+      remarkPlugins={[remarkGfm]}
+      allowedElements={inline ? ['strong', 'em', 'a', 'code', 'del'] : ['p', 'strong', 'em', 'a', 'code', 'del', 'ul', 'ol', 'li', 'br']}
+      unwrapDisallowed
+      components={{ a: ({ href, children: c }) => <a href={href} target="_blank" rel="noreferrer">{c}</a> }}
+    >
+      {children}
+    </Markdown>
+  )
 }
 
-const role = (by: string | undefined, fallback: string) => TEAM.find((t) => by?.startsWith(t.role))?.role ?? fallback
-const PER_SLIDE = 3
-
-const EN = { built: 'What we made', discoveries: 'What we discovered', decisions: 'What we decided', tryIt: 'Try it', open: 'Still open', ideas: 'How to make it better', ways: 'Ways to do it', advice: 'What we recommend', steps: 'How to do it', doIt: "Let's do this", later: 'Save for later', saved: 'On the to-do list', likely: 'Likely, not certain', unsure: 'Not certain' }
-const EL: typeof EN = { built: 'Τι φτιάξαμε', discoveries: 'Τι ανακαλύψαμε', decisions: 'Τι αποφασίσαμε', tryIt: 'Δοκίμασέ το', open: 'Τι έμεινε ανοιχτό', ideas: 'Πώς γίνεται καλύτερο', ways: 'Τρόποι να γίνει', advice: 'Τι προτείνουμε', steps: 'Πώς το κάνουμε', doIt: 'Πάμε να το κάνουμε', later: 'Κράτα το για μετά', saved: 'Μπήκε στη λίστα', likely: 'Πιθανό, όχι σίγουρο', unsure: 'Δεν είναι σίγουρο' }
-
-function Later({ onSave, label, saved }: { onSave: () => Promise<unknown>; label: string; saved: string }) {
-  const [is, setIs] = useState(false)
-  return <button disabled={is} onClick={() => void onSave().then(() => setIs(true), () => {})} className="mt-2 ml-2 rounded-full border border-line px-3 py-1 text-[13px] enabled:hover:border-ink disabled:text-muted">{is ? saved : label}</button>
+function Bars({ b }: { b: Extract<Block, { type: 'bars' }> }) {
+  const top = Math.max(...b.items.map((x) => x.value), 1)
+  return (
+    <figure className="doc-bars">
+      {b.title && <h3>{b.title}</h3>}
+      <ul>
+        {b.items.map((x, i) => (
+          <li key={i}>
+            <span className="doc-bar-label">{x.label}</span>
+            <span className="doc-bar-track"><i style={{ width: `${(x.value / top) * 100}%` }} /></span>
+            <b>{x.value.toLocaleString()}{b.unit && (/^[%°]/.test(b.unit) ? b.unit : ` ${b.unit}`)}</b>
+          </li>
+        ))}
+      </ul>
+    </figure>
+  )
 }
 
-function slidesOf(p: Presentation, office: Office, onIdea?: (text: string) => void, onLater?: (text: string) => Promise<unknown>): Slide[] {
-  const out: Slide[] = []
-  const t = /[α-ω]/i.test(p.title + p.summary) ? EL : EN
-  const minutes = Math.max(1, Math.round((p.endedAt - p.startedAt) / 60_000))
-  const time = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`
-  out.push({
-    title: p.title,
-    who: 'orchestrator',
-    body: (
-      <>
-        {p.summary && <p className="max-w-[60ch] text-[20px] leading-relaxed">{p.summary}</p>}
-        <p className="mt-8 text-muted">
-          {time} of work, {p.steps} {p.steps === 1 ? 'step' : 'steps'}, {new Date(p.endedAt).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}
-        </p>
-        {p.notes !== undefined && (
-          <>
-            <p className="mt-8">The team ran out of time or usage before it could make the slides. These are its notes:</p>
-            <pre className="mt-3 max-h-[40vh] overflow-auto rounded-xl bg-panel2 p-4 text-[13px] whitespace-pre-wrap">{p.notes || 'No notes.'}</pre>
-          </>
-        )}
-      </>
-    ),
-  })
-  const items = (title: string, list: PresentationItem[], who: string, ideas = false) => {
-    // 4 items are 2 + 2, not 3 + 1
-    const size = Math.ceil(list.length / Math.ceil(list.length / PER_SLIDE))
-    for (let i = 0; i < list.length; i += size)
-      out.push({
-        title,
-        who: role(list[i].by, who),
-        body: (
-          <ul className="space-y-8">
-            {list.slice(i, i + size).map((x, n) => (
-              <li key={n} className="flex gap-4">
-                <Avatar office={office} role={role(x.by, who)} size={40} />
-                <div className="min-w-0 max-w-[62ch]">
-                  <h3 className="text-[19px] leading-snug font-semibold">{x.title}</h3>
-                  <p className="mt-1 text-[16px] leading-relaxed">{x.text}</p>
-                  {x.link && <a href={x.link} target="_blank" rel="noreferrer" className="text-[13px] text-muted underline underline-offset-4 hover:text-ink">{new URL(x.link).hostname}</a>}
-                  {x.sure && x.sure !== 'sure' && <span className="ml-3 text-[13px] text-muted">{t[x.sure]}</span>}
-                  {ideas && onIdea && <button onClick={() => onIdea(`${x.title}. ${x.text}`)} className="mt-2 rounded-full border border-line px-3 py-1 text-[13px] hover:border-ink">{t.doIt}</button>}
-                  {ideas && onLater && <Later onSave={() => onLater(`${x.title}. ${x.text}`)} label={t.later} saved={t.saved} />}
-                </div>
-              </li>
+const TURN = ['blue', 'green', 'orange', 'purple'] as const
+
+function Flow({ columns }: { columns: FlowNode[][] }) {
+  return (
+    <div className="doc-flow">
+      {columns.map((nodes, i) => (
+        <div key={i} className="doc-flow-step">
+          {i > 0 && <svg className="doc-arrow" width="26" height="10" viewBox="0 0 26 10" aria-hidden><path d="M0 5h18" stroke="currentColor" strokeWidth="1.5" /><path d="M17 .8 25 5l-8 4.2z" fill="currentColor" /></svg>}
+          <div className="doc-nodes">
+            {nodes.map((n, k) => (
+              <div key={k} className={`doc-node c-${n.color ?? TURN[i % TURN.length]}`}>
+                <b>{n.title}</b>
+                {n.text && <span>{n.text}</span>}
+              </div>
             ))}
-          </ul>
-        ),
-      })
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Picture({ path, file, alt, t }: { path: string; file: string; alt: string; t: Words }) {
+  const [src, setSrc] = useState('')
+  const [bad, setBad] = useState(false)
+  useEffect(() => {
+    let stop = false
+    api.picture(path, file).then((f) => !stop && setSrc(`data:${f.type};base64,${f.data}`), () => !stop && setBad(true))
+    return () => {
+      stop = true
+    }
+  }, [path, file])
+  if (bad) return <p className="doc-small">{t.picture}</p>
+  return src ? <img src={src} alt={alt} /> : null
+}
+
+function Show({ b, path, figure, t }: { b: Block; path: string; figure: number; t: Words }): ReactNode {
+  const caption = (text: string | undefined) => <figcaption>{t.figure} {figure}{text && `: ${text}`}</figcaption>
+  switch (b.type) {
+    case 'text':
+      return <div className="doc-text"><Rich>{b.text}</Rich></div>
+    case 'list': {
+      const items = b.items.map((x, i) => <li key={i}><Rich inline>{x}</Rich></li>)
+      return b.numbered ? <ol className="doc-list">{items}</ol> : <ul className="doc-list">{items}</ul>
+    }
+    case 'stats':
+      return <dl className="doc-stats">{b.items.map((x, i) => <div key={i}><dt>{x.value}</dt><dd>{x.label}</dd></div>)}</dl>
+    case 'table':
+      return (
+        <div className="doc-table">
+          <table>
+            <thead><tr>{b.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+            <tbody>{b.rows.map((r, i) => <tr key={i}>{r.map((c, k) => <td key={k}><Rich inline>{c}</Rich></td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      )
+    case 'bars':
+      return <Bars b={b} />
+    case 'flow':
+      return <figure><Flow columns={b.columns} />{caption(b.caption)}</figure>
+    case 'image':
+      return <figure><Picture path={path} file={b.file} alt={b.caption ?? ''} t={t} />{caption(b.caption)}</figure>
+    case 'note':
+      return <aside className={`doc-note t-${b.tone}`}>{b.title && <h3>{b.title}</h3>}<Rich>{b.text}</Rich></aside>
   }
-  const lines = (title: string, list: string[], who: string, numbered = false) => {
-    if (!list.length) return
-    out.push({
-      title,
-      who,
-      body: (
-        <ol className="max-w-[64ch] space-y-4 text-[17px] leading-relaxed">
-          {list.map((x, n) => (
-            <li key={n} className="flex gap-4">
-              {numbered && <span className="w-5 shrink-0 text-muted tabular-nums">{n + 1}</span>}
-              <span className="min-w-0 break-words">{x}</span>
-            </li>
-          ))}
-        </ol>
-      ),
-    })
+}
+
+/** short notes that follow each other stand side by side, like in a printed guide */
+function pairs(blocks: Block[]): Block[][] {
+  const out: Block[][] = []
+  const small = (b: Block) => b.type === 'note' && b.text.length < 320
+  for (const b of blocks) {
+    const last = out.at(-1)
+    if (small(b) && last?.length === 1 && small(last[0])) last.push(b)
+    else out.push([b])
   }
-  if (p.mode === 'research') {
-    items(t.discoveries, p.discoveries, 'explorer')
-    items(t.ways, p.ideas, 'architect', true)
-    items(t.advice, p.decisions, 'orchestrator', true)
-    lines(t.steps, p.tryIt, 'architect', true)
-    lines(t.open, p.open, 'reviewer')
-    return out
-  }
-  items(t.built, p.built, 'coder')
-  items(t.discoveries, p.discoveries, 'explorer')
-  items(t.decisions, p.decisions, 'orchestrator')
-  lines(t.tryIt, p.tryIt, 'tester', true)
-  lines(t.open, p.open, 'reviewer')
-  items(t.ideas, p.ideas, 'architect', true)
   return out
 }
 
-/** the team shows what it did, one slide at a time */
-export function PresentationView({ presentation, office, onClose, onIdea, onLater }: { presentation: Presentation; office: Office; onClose: () => void; onIdea?: (text: string) => void; onLater?: (text: string) => Promise<unknown> }) {
-  const [at, setAt] = useState(0)
+/** what the team did or found, as an illustrated document. `onOk` makes it go away for good */
+export function PresentationView({ presentation: p, path, onClose, onOk }: { presentation: Presentation; path: string; onClose: () => void; onOk?: () => Promise<unknown> }) {
   const box = useRef<HTMLDivElement>(null)
-  const slides = slidesOf(presentation, office, onIdea, onLater)
-  const go = (n: number) => setAt((i) => Math.max(0, Math.min(slides.length - 1, i + n)))
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const greek = /[α-ω]/i.test(p.title + p.summary)
+  const t = greek ? EL : EN
   useEffect(() => {
     box.current?.focus()
-    const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-      if (e.key === 'ArrowRight') go(1)
-      if (e.key === 'ArrowLeft') go(-1)
-    }
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [slides.length])
-  const s = slides[at]
-  const round = 'grid h-10 w-10 place-items-center rounded-full border border-line hover:border-ink disabled:opacity-30 disabled:hover:border-line'
-  return (
-    <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={presentation.title} className="fixed inset-0 z-50 flex flex-col bg-bg outline-none">
-      <div className="flex shrink-0 gap-1 px-6 pt-4" aria-hidden>
-        {slides.map((_, i) => <span key={i} className={`h-1 flex-1 rounded-full ${i <= at ? 'bg-mine' : 'bg-line'}`} />)}
+  }, [onClose])
+  // the title of the page is the name the browser gives the PDF
+  const save = () => {
+    const was = document.title
+    document.title = p.title.replace(/[/\\:]+/g, ' ')
+    window.print()
+    document.title = was
+  }
+  const ok = () => {
+    if (!onOk) return onClose()
+    setBusy(true)
+    onOk().then(onClose, (e) => {
+      setErr(errorText(e))
+      setBusy(false)
+    })
+  }
+  const day = new Date(p.endedAt).toLocaleDateString(greek ? 'el' : 'en', { day: 'numeric', month: 'long', year: 'numeric' })
+  let figure = 0
+  const colors = ['green', 'orange', 'teal', 'blue', 'purple', 'red']
+  // beside the app, so that printing can leave the app out
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={p.title} className="doc-screen fixed inset-0 z-50 flex flex-col">
+      <div ref={box} tabIndex={-1} className="doc-scroll min-h-0 flex-1 overflow-auto outline-none">
+        <article className="doc" lang={greek ? 'el' : 'en'}>
+          <header className="doc-cover">
+            <p className="doc-kind">{p.mode === 'research' ? t.research : t.build}</p>
+            <h1>{p.title}</h1>
+            <p className="doc-summary">{p.summary}</p>
+            {p.tags.length > 0 && <ul className="doc-tags">{p.tags.map((x, i) => <li key={i} className={`k-${colors[i % colors.length]}`}>{x}</li>)}</ul>}
+            <p className="doc-date">{day}</p>
+          </header>
+          {p.sections.length > 3 && (
+            <nav className="doc-page doc-contents">
+              <h2>{t.page}</h2>
+              <ol>{p.sections.map((s, i) => <li key={i}><a href={`#part-${i + 1}`} onClick={(e) => {
+                e.preventDefault()
+                document.getElementById(`part-${i + 1}`)?.scrollIntoView()
+              }}>{s.title}</a></li>)}</ol>
+            </nav>
+          )}
+          {p.sections.map((s, i) => (
+            <section key={i} id={`part-${i + 1}`} className="doc-page">
+              <h2><span>{i + 1}</span>{s.title}</h2>
+              {pairs(s.blocks).map((row, k) => (
+                <div key={k} className={row.length > 1 ? 'doc-two' : 'doc-one'}>
+                  {row.map((b, n) => {
+                    if (b.type === 'flow' || b.type === 'image') figure++
+                    return <Show key={n} b={b} path={path} figure={figure} t={t} />
+                  })}
+                </div>
+              ))}
+            </section>
+          ))}
+          {p.notes !== undefined && (
+            <section className="doc-page">
+              <p>{t.notes}</p>
+              <pre>{p.notes || t.none}</pre>
+            </section>
+          )}
+        </article>
       </div>
-      <div className="flex min-h-0 flex-1 overflow-auto px-6">
-        <section key={at} className="m-auto flex w-full max-w-5xl flex-col gap-8 py-8 md:flex-row md:gap-14" aria-live="polite">
-          <div className="shrink-0 md:w-40">
-            <Avatar office={office} role={s.who} size={132} />
-            <p className="mt-2 text-muted md:w-[132px] md:text-center">{capital(s.who)}</p>
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className={`mb-8 leading-tight font-semibold text-balance ${at === 0 ? 'text-[40px]' : 'text-[30px]'}`}>{s.title}</h2>
-            {s.body}
-          </div>
-        </section>
+      <div className="doc-bar flex shrink-0 flex-wrap items-center gap-3 border-t border-line bg-bg px-5 py-3">
+        <p className="min-w-0 flex-1 basis-60 text-[13px] text-muted">{err ? <span className="text-bad">{err}</span> : onOk && t.gone}</p>
+        <button onClick={save} className="rounded-full border border-line px-4 py-2 hover:border-ink">{t.save}</button>
+        <button onClick={ok} disabled={busy} className="min-w-24 rounded-full bg-mine px-5 py-2 font-medium text-white">{onOk ? t.ok : t.close}</button>
       </div>
-      <div className="flex shrink-0 items-center gap-3 px-6 pb-5">
-        <button onClick={onClose} className="text-muted hover:text-ink">Close</button>
-        <span className="ml-auto text-[13px] text-muted tabular-nums">{at + 1} / {slides.length}</span>
-        <button aria-label="Back" disabled={at === 0} onClick={() => go(-1)} className={round}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M10 3 5 8l5 5" /></svg>
-        </button>
-        <button aria-label="Next" disabled={at === slides.length - 1} onClick={() => go(1)} className={round}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="m6 3 5 5-5 5" /></svg>
-        </button>
-      </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

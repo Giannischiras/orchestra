@@ -3,8 +3,7 @@
  * the team has nothing running it asks the orchestrator for the next step, and near the end it
  * asks for a presentation. This file decides WHAT to do next; index.ts does it.
  */
-import fs from 'node:fs'
-import path from 'node:path'
+import { presentationGuide } from './presentation.js'
 import type { Ask } from './runs.js'
 import { WRAP_AT, type Usage } from './usage.js'
 
@@ -56,8 +55,11 @@ export interface Now {
   usage?: Usage
 }
 
-/** little of the 5-hour limit is left: present now, while there is still enough for it */
+/** little of the 5-hour limit is left */
 export const runsLow = (u?: Usage): u is Usage => !!u && u.percent >= WRAP_AT
+
+/** the limit is new again well before the time is up, so the team waits for it instead of finishing */
+export const canRest = (a: Auto, u: Usage) => u.resetsAt + 20 * MIN < a.until - wrapTime(a) && (u.week ?? 0) < WRAP_AT
 
 export type Step = 'round' | 'wrap' | 'nudge' | 'finish' | null
 
@@ -65,13 +67,15 @@ const SILENCE = 20 * MIN
 
 export function nextStep(a: Auto, s: Now): Step {
   if (!isOn(a)) return null
-  const idle = s.idleSince !== undefined && s.now - s.idleSince > Math.min(2000 * 2 ** a.failures, 10 * MIN)
+  const idle = s.idleSince !== undefined && s.now - s.idleSince > Math.min(2000 * 2 ** Math.max(a.failures, a.empty), 10 * MIN)
   if (a.state === 'working') {
     if (a.paused) return s.now >= a.until ? 'finish' : null
     if (a.failures > 7) return 'finish'
-    if (s.now >= a.until - wrapTime(a) || runsLow(s.usage)) return 'wrap'
-    // a round counts as empty from its start, so look only after it had its chance
-    if (idle) return a.empty >= (a.mode === 'research' ? 2 : 4) ? 'wrap' : 'round'
+    if (s.now >= a.until - wrapTime(a) ) return 'wrap'
+    // whoever still works may finish; the next step waits for the new limit
+    if (runsLow(s.usage)) return canRest(a, s.usage) ? null : 'wrap'
+    // they work until the time or the limit is up. Rounds that bring nothing only make the breaks longer
+    if (idle) return 'round'
     return s.now - s.lastSign > SILENCE ? 'nudge' : null
   }
   if (idle) return s.presented || a.asked >= 3 || a.failures > 3 ? 'finish' : 'wrap'
@@ -80,11 +84,13 @@ export function nextStep(a: Auto, s: Now): Step {
 }
 
 /** what to answer when Claude Code asks for permission and nobody is there */
-export function decideAlone(ask: Ask): Record<string, unknown> {
+export function decideAlone(ask: Ask, like = false): Record<string, unknown> {
   const no = (message: string) => ({ behavior: 'deny', message })
   if (ask.tool === 'AskUserQuestion') return no('The user is away. Decide yourself, pick what fits their goal best, and write the choice and the reason in .orchestra/journal.md.')
-  const why = awayRule(ask.tool, ask.input)
+  const why = awayRule(ask.tool, ask.input, like)
   if (why) return no(why)
+  // auto mode lets normal work through by itself. What it wants to ask you about has to wait for you
+  if (like && ask.tool !== 'ExitPlanMode') return no('This needs the user, who is away. Do not look for a way around it: go on with something else, and say in the presentation what is waiting for them.')
   return ask.tool === 'ExitPlanMode' ? { behavior: 'allow', updatedInput: ask.input } : { behavior: 'allow' }
 }
 
@@ -97,16 +103,20 @@ const ALONE = new Set([
 const LOOK = /^mcp__\w*playwright\w*__browser_(navigate|take_screenshot|snapshot|resize|click|type|press_key|hover|emulate_media|console_messages|wait_for|select_option|fill_form|navigate_back|close)$/
 const LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/
 
+/** your own browser, when the team is as free as Claude Code */
+const CHROME = /^mcp__claude-in-chrome__(?!file_upload$|upload_image$)\w+$/
+
 /** git commands that can lose work you have not committed; nobody is there to be asked */
 const GIT_LOSES = /\bgit(\s+-[cC]\s+\S+|\s+--?[\w-]+(=\S+)?)*\s+(stash|restore|checkout|switch|reset|rebase|clean|rm|branch\s+-\S*[dDmM])\b/
 
 /** stricter rules while the user is away. Returns why not, or nothing when it is fine */
-export function awayRule(tool: string, input: Record<string, unknown>): string | undefined {
+export function awayRule(tool: string, input: Record<string, unknown>, like = false): string | undefined {
+  if (like && CHROME.test(tool)) return undefined
   if (tool === 'AskUserQuestion') return undefined // answered in decideAlone
   if (LOOK.test(tool)) return tool.endsWith('__browser_navigate') && !LOCAL.test(String(input.url ?? '')) ? 'while the user is away the browser opens only pages served on localhost. Use WebFetch for the web.' : undefined
   if (!ALONE.has(tool)) return `${tool} is off while the user is away. Work with the project files and the web.`
   if (tool === 'Bash' && GIT_LOSES.test(String(input.command ?? ''))) return 'this git command could lose work of the user that is not committed. While they are away, undo your own changes with Edit.'
-  if (input.dangerouslyDisableSandbox) return 'commands must stay in the sandbox while the user is away. Find another way, or list it under "open" for the user.'
+  if (input.dangerouslyDisableSandbox && !like) return 'commands must stay in the sandbox while the user is away. Find another way, or list it under "open" for the user.'
   return undefined
 }
 
@@ -119,16 +129,28 @@ const RESEARCH = `This is RESEARCH ONLY: find out what is possible and how it co
 
 function researchKickoff(a: Auto, now: number): string {
   return `[Orchestra timer] The user gives you ${left(a, now)} for research and is away until then, so never ask or wait for them. ${RESEARCH}
-Work like a good research lead. First write down what decision the user has to make and the 3-6 questions that would settle it: what exists already, which ways there are, what each costs in work, money and risk, what speaks against each, and what fits this project. Let explorer read the project where it matters, and start 2-4 researchers in parallel, each with its own question and a full brief.
-Keep .orchestra/journal.md yourself with Write/Edit: the decision, a table of the questions with what is answered, by which links and how sure, options with pros and cons, dead ends, contradictions. Each report is saved by itself in .orchestra/research/, so note the file instead of copying it. If it has notes of an earlier session, keep only what still matters. The final presentation is made from it.
+First read what the user has already told you: the project memory, and the folders they opened for you if there are any.
+Then decide which kind of work this is and write it at the top of .orchestra/journal.md:
+COLLECT, when they want things found (jobs, products, places, companies, papers). They want as many as really fit, so the number of good finds is the result. Write down their conditions word for word, and which are musts and which only wishes. A wish that is not met goes in a column, it does not throw the item out. List the sources worth going through (sites, boards, official lists, public APIs, one per country or kind). Start 3-4 researchers in parallel, each with its own sources, and tell each to read whole result lists page by page rather than one search per item, and to bring back EVERY item that meets the musts as table rows: name, where, date, the facts asked for, link. No essays, no background about each item.
+DECIDE, when they want an answer or a choice. Write down the decision, the 3-6 questions that would settle it, which ways there are, what each costs, and what speaks against each. Let explorer read the project where it matters, and start 2-4 researchers in parallel, each with its own question and a full brief.
+Keep .orchestra/journal.md yourself with Write/Edit. COLLECT: one table with every find, and a table of the sources with what was read and what is left. DECIDE: the questions with what is answered, by which links and how sure, options, dead ends, contradictions. Each report is saved by itself in .orchestra/research/, so note the file instead of copying it. If the journal has notes of an earlier session, keep only what still matters. The final presentation is made from it.
 Then start now.`
 }
 
+/** what counts as useful work when nobody is there to say so */
+const PURPOSE = `Every step serves ONE of two things: a feature the user would use, or a better looking and easier app. Before you hand something out, finish this sentence in the journal: "After this the user can ..." or "After this the user sees ...". If you cannot, choose something else.
+You are free to decide which features go in, how much to research, how many agents work and when an idea is dropped. Do not add technology, refactoring, documents or extra tests for their own sake: they are fine when the plan of the user names them or a feature needs them.
+Finish one thing before you open the next: built, run, looked at. What cannot be run here (a missing program, a blocked download) goes on the list for the user, and nothing more is built on top of it.
+Do not remove what the user has, change their data, spend money or open accounts.`
+
 export function kickoff(a: Auto, now = Date.now()): string {
   if (a.mode === 'research') return researchKickoff(a, now)
-  return `[Orchestra timer] The user is leaving you to work alone for ${left(a, now)}. They will not answer until the time is up, so never ask or wait for them: you decide, design and features included.
-Start with a short plan toward the user's goal (their message, this conversation and the project memory). Let explorer and architect research on the web how good products solve this, and let two agents argue about the important choices with SendMessage before you decide.
-Keep .orchestra/journal.md yourself with Write/Edit: goal, plan, done, discoveries (with source links), decisions (with the reason), ideas. Update it after every step: it is your memory when the conversation gets long, and what the final presentation is made from. If it has notes of an earlier session, keep only what still matters.
+  return `[Orchestra timer] The user is leaving you to work alone for ${left(a, now)}. They will not answer until the time is up, so never ask or wait for them: you decide, design and features included. You do not stop before the time is up.
+Start with the user's goal (their message, this conversation and the project memory). In the first message start explorer on the project and 2-4 researchers on similar apps and GitHub projects: which features they have, what their users love or miss, how the good ones look. Let two agents argue about the important choices with SendMessage before you decide.
+From that make a list in .orchestra/journal.md under "Next", best first: features and improvements of the looks, each with what the user gets from it. This list never runs empty: when it gets short, send researchers for more.
+${PURPOSE}
+Keep everybody busy. As soon as one agent reports, give out the next job in the same turn, also while others still work: what follows from the report, or the top of the list. Several jobs run side by side when they do not touch the same files.
+Keep .orchestra/journal.md yourself with Write/Edit: goal, the list, done, discoveries (with source links), decisions (with the reason). Update it after every step: it is your memory when the conversation gets long, and what the final presentation is made from. If it has notes of an earlier session, keep only what still matters.
 You work on the user's real files and they are away: keep the project working after every step.
 Then start the first step now.`
 }
@@ -136,23 +158,29 @@ Then start the first step now.`
 /** what research needs most at this point. `checked`: a checker has worked in this session */
 export function researchPhase(a: Auto, now: number, checked: boolean): string {
   const gone = (now - a.startedAt) / Math.max(1, a.until - a.startedAt)
-  if (gone < 0.35) return 'WIDE: is any question still without an answer, or an obvious option nobody looked at? Send researchers there. Do not go deep yet.'
-  if (gone < 0.6) return 'DEEP AND AGAINST: take the 2-3 best options. Have one researcher look for what goes wrong with them in practice (limits, hidden costs, people who gave up on them), one settle the contradictions in the journal at the primary source, and architect work out how the favourite would fit this project.'
-  if (!checked) return 'CHECK: give checker the claims your recommendation rests on, with their links, and every number you want to show. Correct the journal with the result. Nothing goes in the presentation that did not hold.'
-  return 'CLOSE THE GAPS: fix what checker found, answer the open question that could still change the recommendation, and write down what would change your mind. If nothing is left that matters, say so and stop searching.'
+  const collect = gone < 0.75
+    ? 'COLLECT: keep adding finds. Take the sources that are still unread or only half read, then new ones: other countries or cities, other names for the same thing, smaller and local sites, the pages of the companies themselves. When those are used up, loosen the wishes one at a time and mark what you loosened. Do not study single finds or side subjects yet.'
+    : 'COLLECT: have checker open the finds in bulk and mark the ones that are gone or miss a must. Then rank all of them against what the user asked for, with the reason in a few words, and fill the gaps in the table.'
+  const decide =
+    gone < 0.35 ? 'DECIDE, WIDE: is any question still without an answer, or an obvious option nobody looked at? Send researchers there. Do not go deep yet.'
+    : gone < 0.6 ? 'DECIDE, DEEP AND AGAINST: take the 2-3 best options. Have one researcher look for what goes wrong with them in practice (limits, hidden costs, people who gave up on them), one settle the contradictions in the journal at the primary source, and architect work out how the favourite would fit this project.'
+    : !checked ? 'DECIDE, CHECK: give checker the claims your recommendation rests on, with their links, and every number you want to show. Correct the journal with the result. Nothing goes in the presentation that did not hold.'
+    : 'DECIDE, CLOSE THE GAPS: fix what checker found, answer the open question that could still change the recommendation, and write down what would change your mind.'
+  return `If this is a COLLECT task:\n${collect}\nIf it is a DECIDE task:\n${decide}`
 }
 
 export function roundPrompt(a: Auto, now = Date.now(), usage?: Usage, checked = false): string {
   const fresh = a.empty >= 2
-    ? '\nThe last rounds did nothing. Look from a new angle: use it as its users would, compare it with the best similar products, or study a related topic that could make it better. Then act on it.'
+    ? '\nThe last rounds did nothing, but the user gave you this time to use it: do not answer that you are finished. Start agents on something new that serves the goal: use the app as its users would and note what annoys, compare it screen by screen with the best similar apps, or look for a feature their users love. Then act on it.'
     : ''
-  const used = usage ? ` ${Math.round(usage.percent)}% of the user's 5-hour Claude limit is used; at ${WRAP_AT}% you will be asked to stop and present, so choose a step that fits.` : ''
+  const used = usage ? ` ${Math.round(usage.percent)}% of the user's 5-hour Claude limit is used; at ${WRAP_AT}% the next step waits for a new limit, or you present if the time is nearly up.` : ''
   if (a.mode === 'research')
     return `[Orchestra timer] ${left(a, now)} left, step ${a.round}.${used} The user is still away: do not ask, decide. ${RESEARCH}
 Read .orchestra/journal.md, then do the next step, in parallel where possible. What it needs now:\n${researchPhase(a, now, checked)}\nStay on the subject and do not repeat finished searches. Then update the journal.${fresh}`
   return `[Orchestra timer] ${left(a, now)} left, step ${a.round}.${used} The user is still away: do not ask, decide.
-Read .orchestra/journal.md (if a browser tool is available, serve what was built on localhost and look at it now and then), then start the ONE next step that helps the user's goal most, with whoever fits (in parallel when independent). In this order: fix what is broken, run and check what was built, build the next thing in the plan, take an open line of .orchestra/todo.md that belongs to the goal, research what you are unsure about, improve design and ease of use, explore closely related ideas.
-Stay on the user's subject. Do not redo finished work, change things back and forth, or add what the user would not want. Let agents question each other's work. Then update the journal.${fresh}`
+Read .orchestra/journal.md, then hand out the next work, to as many agents as can work side by side. Fix first what is broken for the user. Then take the best of the list: a feature, or a better look. When the last few steps were all features, let the designer look at the whole app in the browser and improve the weakest screen; when they were all looks, build a feature. When the list is short, send researchers to similar apps and GitHub projects for more, and take open lines of .orchestra/todo.md that belong to the goal.
+${PURPOSE}
+As soon as one agent reports, give out the next job, also while others still work. Stay on the user's subject. Do not redo finished work or change things back and forth. Let agents question each other's work. Then update the journal.${fresh}`
 }
 
 export const NUDGE = '[Orchestra timer] Nothing has happened for a while. If an agent or command hangs, stop it and go on with the next step.'
@@ -160,139 +188,9 @@ export const NUDGE = '[Orchestra timer] Nothing has happened for a while. If an 
 export function wrapPrompt(a: Auto): string {
   const again = a.asked > 0 ? 'The presentation file is missing or is not valid JSON. Write it again.\n' : ''
   const why = a.usedUp
-    ? `${a.usedUp}% of the user's 5-hour Claude limit is used, so finish now, before it runs out. ${again}Start nothing new and stop the agents that still run. Write the presentation first, from the journal and what you already know, with unfinished work under "open". Only after that, if the project is left broken, have one agent repair it. Write`
+    ? `${a.usedUp}% of the user's 5-hour Claude limit is used, so finish now, before it runs out. ${again}Start nothing new and stop the agents that still run. Write the presentation first, from the journal and what you already know, with unfinished work in the last section. Only after that, if the project is left broken, have one agent repair it. Write`
     : `Time to finish. ${again}Start nothing new, stop what still runs, and make sure the project is not left broken. Then write`
-  const research = a.mode === 'research'
-  return `[Orchestra timer] ${why} the presentation for the user to .orchestra/presentation.json yourself with Write. It is shown as slides, so write like a person presenting to a friend: plain, short, concrete, in the user's language, and honest about what does not work or was not tested. At most 6 items per list, each text at most 2 short sentences. "by" is the role that did it.
-{
-  "title": "what this session was about, max 8 words",
-  "summary": "2-3 sentences: where the project is now",
-${research
-    ? `  "discoveries": [{"title": "", "text": "", "by": "explorer", "link": "https://the page that shows it", "sure": "sure | likely | unsure"}],
-  "ideas": [{"title": "a way to do it, the best one first", "text": "what it gives, and its price in work, money or risk", "by": "architect"}],
-  "decisions": [{"title": "what you recommend", "text": "why, why not the others, and what would change your mind", "by": "orchestrator"}],
-  "tryIt": ["how to do the recommended way, one step per line"],
-  "open": ["what you could not find out, or the user has to choose"]`
-    : `  "built": [{"title": "", "text": "", "by": "coder"}],
-  "discoveries": [{"title": "", "text": "", "by": "explorer", "link": "https://source, or leave out"}],
-  "decisions": [{"title": "what you chose", "text": "why, and what you turned down", "by": "orchestrator"}],
-  "ideas": [{"title": "how to make it even better", "text": "", "by": "architect"}],
-  "tryIt": ["one step per line to see the result"],
-  "open": ["what is unfinished, untested or needs the user"]`}
-}
-Update .orchestra/memory.md too${research ? ', with the findings, your recommendation and the most useful links' : ''}. Then reply with one short sentence for the chat.`
-}
-
-// ---- presentation --------------------------------------------------------------
-
-export interface Item {
-  title: string
-  text: string
-  by?: string
-  link?: string
-  /** how certain a finding is */
-  sure?: 'sure' | 'likely' | 'unsure'
-}
-
-export interface Presentation {
-  id: string
-  mode?: Mode
-  title: string
-  summary: string
-  built: Item[]
-  discoveries: Item[]
-  decisions: Item[]
-  ideas: Item[]
-  tryIt: string[]
-  open: string[]
-  /** the team's notes, when it could not make the presentation itself */
-  notes?: string
-  startedAt: number
-  endedAt: number
-  hours: number
-  steps: number
-}
-
-export const journalFile = (dir: string) => path.join(dir, '.orchestra', 'journal.md')
-export const presentationFile = (dir: string) => path.join(dir, '.orchestra', 'presentation.json')
-const presentationsDir = (repo: string) => path.join(repo, '.orchestra', 'presentations')
-
-const str = (v: unknown, n: number) => (typeof v === 'string' ? v.trim().slice(0, n) : '')
-const list = (v: unknown) => (Array.isArray(v) ? v.slice(0, 12) : [])
-
-/** the team writes this file, so take only the fields we know, as plain text */
-export function parsePresentation(raw: string): Pick<Presentation, 'title' | 'summary' | 'built' | 'discoveries' | 'decisions' | 'ideas' | 'tryIt' | 'open'> | null {
-  let j: any
-  try {
-    j = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  const items = (v: unknown): Item[] =>
-    list(v)
-      .map((x: any) => ({ title: str(x?.title, 200), text: str(x?.text, 1000), by: str(x?.by, 40).toLowerCase() || undefined, link: /^https?:\/\//.test(x?.link) ? str(x.link, 500) : undefined, sure: ['sure', 'likely', 'unsure'].includes(x?.sure) ? x.sure : undefined }))
-      .filter((x) => x.title || x.text)
-  const lines = (v: unknown) => list(v).map((x) => str(x, 500)).filter(Boolean)
-  const p = {
-    title: str(j?.title, 200), summary: str(j?.summary, 2000),
-    built: items(j?.built), discoveries: items(j?.discoveries), decisions: items(j?.decisions), ideas: items(j?.ideas),
-    tryIt: lines(j?.tryIt), open: lines(j?.open),
-  }
-  return p.title && p.summary ? p : null
-}
-
-const read = (f: string) => {
-  try {
-    return fs.readFileSync(f, 'utf8')
-  } catch {
-    return ''
-  }
-}
-
-/** written in this session, not left over from the one before */
-export function readPresentation(dir: string, a: Auto) {
-  const f = presentationFile(dir)
-  try {
-    if (fs.statSync(f).mtimeMs < a.startedAt) return null
-  } catch {
-    return null
-  }
-  return parsePresentation(read(f))
-}
-
-/** save it in the project, where it stays when the chat is deleted */
-export function savePresentation(run: { id: string; repo: string; prompt: string }, a: Auto, now = Date.now()): Presentation {
-  const made = readPresentation(run.repo, a)
-  const p: Presentation = {
-    ...(made ?? {
-      title: run.prompt.replace(/\s+/g, ' ').slice(0, 80), summary: '',
-      built: [], discoveries: [], decisions: [], ideas: [], tryIt: [], open: [],
-      notes: read(journalFile(run.repo)).slice(0, 50_000),
-    }),
-    id: `${new Date(a.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${run.id}`,
-    mode: a.mode, startedAt: a.startedAt, endedAt: now, hours: a.hours, steps: a.round,
-  }
-  fs.mkdirSync(presentationsDir(run.repo), { recursive: true })
-  fs.writeFileSync(path.join(presentationsDir(run.repo), `${p.id}.json`), JSON.stringify(p, null, 2))
-  return p
-}
-
-export function listPresentations(repo: string): Presentation[] {
-  let names: string[] = []
-  try {
-    names = fs.readdirSync(presentationsDir(repo)).filter((n) => n.endsWith('.json'))
-  } catch {
-    /* none yet */
-  }
-  return names
-    .sort()
-    .reverse()
-    .slice(0, 30)
-    .flatMap((n) => {
-      try {
-        return [JSON.parse(read(path.join(presentationsDir(repo), n))) as Presentation]
-      } catch {
-        return []
-      }
-    })
+  return `[Orchestra timer] ${why} the presentation for the user to .orchestra/presentation.json yourself with Write, as valid JSON.
+${presentationGuide(a.mode)}
+Update .orchestra/memory.md too${a.mode === 'research' ? ', with the findings, your recommendation and the most useful links' : ''}. Then reply with one short sentence for the chat.`
 }

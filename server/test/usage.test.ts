@@ -8,8 +8,8 @@ import { parseUsage, readUsage, statusLine } from '../src/usage.js'
 const status = (five: number, resets = 2000, week = 99) =>
   JSON.stringify({ rate_limits: { five_hour: { used_percentage: five, resets_at: resets }, seven_day: { used_percentage: week, resets_at: 9999 } } })
 
-it('reads the 5-hour limit, never the weekly one', () => {
-  expect(parseUsage(status(42), 1_000_000)).toEqual({ percent: 42, resetsAt: 2_000_000 })
+it('reads the 5-hour limit, and keeps the weekly one apart', () => {
+  expect(parseUsage(status(42), 1_000_000)).toEqual({ percent: 42, resetsAt: 2_000_000, week: 99 })
   expect(parseUsage(JSON.stringify({ rate_limits: { seven_day: { used_percentage: 99, resets_at: 9999 } } }), 0)).toBe(undefined)
 })
 

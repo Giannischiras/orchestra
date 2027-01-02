@@ -5,9 +5,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { awayRule, isOn } from './auto.js'
-import { asksAnyway, checkTool, MEMORY, realish, researchRule } from './policy.js'
+import { asksAnyway, checkTool, inFolders, insideRoot, MEMORY, plainPage, realish, researchRule } from './policy.js'
 import { askForProof, keepRead, notDoneYet, proofNote, saveReport, thinBrief, unopenedLinks, unprovenIn } from './quality.js'
-import { DETAILS, NOTHING, REMEMBER, TEAM } from './team.js'
+import { DETAILS, foldersNote, NOTHING, REMEMBER, TEAM } from './team.js'
 import { patch, snapshot } from './undo.js'
 import { kitDir, undoDir, type Ask, type Run, type RunEvent } from './runs.js'
 
@@ -30,6 +30,13 @@ export const REMEMBERS = 'saving what we did in the project memory'
 
 const isMemory = (run: Run, tool: string, input: Record<string, unknown>) =>
   (tool === 'Edit' || tool === 'MultiEdit' || tool === 'Write') && rel(run, input.file_path) === MEMORY
+
+/** looking at a file in a folder you opened for the team. checkTool has already refused what is secret */
+function readsFolder(run: Run, tool: string, input: Record<string, unknown>): boolean {
+  if (!['Read', 'Grep', 'Glob'].includes(tool)) return false
+  const p = String(input.file_path ?? input.path ?? '')
+  return path.isAbsolute(p) && !insideRoot(run.repo, p) && inFolders(run.folders ?? [], p)
+}
 
 /** there is something the next chat should know, and it is not in the memory yet */
 export function mustRemember(run: Run): boolean {
@@ -72,7 +79,7 @@ function language(run: Run): string | undefined {
 /** what an agent is told when it starts, besides its brief */
 function welcome(run: Run, agentType: string): Record<string, unknown> {
   if (!(agentType in TEAM)) return {}
-  const additionalContext = [language(run), JUDGES.has(agentType) && theChange(run), agentType === 'checker' && suspects(run)].filter(Boolean).join('\n\n')
+  const additionalContext = [language(run), foldersNote(run.folders), JUDGES.has(agentType) && theChange(run), agentType === 'checker' && suspects(run)].filter(Boolean).join('\n\n')
   return additionalContext ? { hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } } : {}
 }
 
@@ -184,7 +191,11 @@ function address(run: Run, to: string): string | undefined {
     busy.set(e.agentId, n)
     ids.set(`${e.agentType}-${n}`, e.agentId)
   }
-  return ids.get(name)
+  if (ids.has(name)) return ids.get(name)
+  // the numbers above are used again when somebody is done, but the orchestrator counts everyone it ever started
+  const [, role, n] = name.match(/^([a-z]+)-(\d+)$/) ?? []
+  if (!SEVERAL.has(role)) return undefined
+  return [...new Set(run.events.filter((e) => e.kind === 'agent_start' && e.agentType === role).map((e) => e.agentId))][Number(n) - 1]
 }
 
 const ROLE_NAME = new RegExp(`^@?(${Object.keys(TEAM).join('|')})([\\s_-]*\\d+)?$`, 'i')
@@ -252,10 +263,10 @@ export function handleHook(run: Run, p: HookPayload): HookResult {
       const tool = p.tool_name ?? '?'
       const input = p.tool_input ?? {}
       const away = isOn(run.auto)
-        ? (awayRule(tool, input) ?? (run.auto.mode === 'research' ? researchRule({ tool, input, agentType: p.agent_type }, run.repo) : undefined))
+        ? (awayRule(tool, input, run.like) ?? (run.auto.mode === 'research' ? researchRule({ tool, input, agentType: p.agent_type }, run.repo) : undefined))
         : undefined
       const weak = tool === 'Agent' || tool === 'Task' ? thinBrief(String(input.subagent_type ?? ''), String(input.prompt ?? '')) : unproven(run, tool, input)
-      const d = away || weak ? { allow: false, reason: away ?? weak } : checkTool({ tool, input, agentType: p.agent_type }, run.repo, kitDir(run.id), downloadsOf(run))
+      const d = away || weak ? { allow: false, reason: away ?? weak } : checkTool({ tool, input, agentType: p.agent_type }, run.repo, kitDir(run.id), downloadsOf(run), run.folders, run.like)
       if (!d.allow) {
         return {
           event: { ...base, kind: 'tool', tool, text: d.reason?.replace(/^blocked: /, ''), blocked: true },
@@ -271,7 +282,10 @@ export function handleHook(run: Run, p: HookPayload): HookResult {
       const event = { ...base, kind: 'tool', tool, text: describe(run, tool, input), ...briefing(run, tool, input) }
       // its own notebook, so you are not asked every time
       if (!p.agent_type && isMemory(run, tool, input)) return { event, response: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } } }
-      const careful = tool === 'Bash' && run.free && !isOn(run.auto) ? asksAnyway(String(input.command ?? ''), run.repo, kitDir(run.id)) : undefined
+      // you said the team may read the web, or this folder
+      if (!run.like && ((run.reads && (tool === 'WebSearch' || (tool === 'WebFetch' && plainPage(String(input.url ?? ''))))) || readsFolder(run, tool, input)))
+        return { event, response: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } } }
+      const careful = tool === 'Bash' && run.free && !run.like && !isOn(run.auto) ? asksAnyway(String(input.command ?? ''), run.repo, kitDir(run.id), ...(run.folders ?? [])) : undefined
       if (careful)
         return { event, response: { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `Orchestra asks about this one because ${careful}.` } } }
       if (tool === 'SendMessage') {
@@ -300,7 +314,8 @@ export function handleHook(run: Run, p: HookPayload): HookResult {
       if (p.notification_type !== undefined && p.notification_type !== 'permission_prompt') return { event: null, ...none }
       return { event: { ...base, kind: 'notification', text: short(String(p.message ?? ''), 120) }, ...none }
     case 'Stop': {
-      const busy = Array.isArray(p.background_tasks) && p.background_tasks.length > 0
+      // only helpers wake the orchestrator up again: a server left running does not
+      const busy = Array.isArray(p.background_tasks) && (p.background_tasks as { type?: string }[]).some((t) => t.type === 'subagent')
       // the answer is already in the chat; the memory is written right after it
       const remember = !busy && p.stop_hook_active !== true && !p.agent_id && mustRemember(run)
       return {

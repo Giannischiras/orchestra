@@ -58,9 +58,11 @@ export interface RunInfo {
   status: 'running' | 'exited'
   createdAt: number
   exitCode?: number
+  /** a presentation waits for you */
+  presents?: boolean
   auto?: { mode: Mode; hours: number; startedAt: number; until: number; round: number; state: 'working' | 'wrapping' | 'done' | 'stopped'; paused: boolean; usedUp?: number }
   /** of the 5-hour Claude limit, when known */
-  usage?: { percent: number; resetsAt: number }
+  usage?: { percent: number; resetsAt: number; week?: number }
 }
 
 export interface RoleInfo {
@@ -160,13 +162,20 @@ export interface Report {
   text: string
 }
 
-export interface PresentationItem {
+export interface FlowNode {
   title: string
-  text: string
-  by?: string
-  link?: string
-  sure?: 'sure' | 'likely' | 'unsure'
+  text?: string
+  color?: string
 }
+export type Block =
+  | { type: 'text'; text: string }
+  | { type: 'list'; items: string[]; numbered?: boolean }
+  | { type: 'stats'; items: { value: string; label: string }[] }
+  | { type: 'table'; columns: string[]; rows: string[][] }
+  | { type: 'bars'; title?: string; unit?: string; items: { label: string; value: number }[] }
+  | { type: 'flow'; caption?: string; columns: FlowNode[][] }
+  | { type: 'note'; tone: 'info' | 'good' | 'warn' | 'bad'; title?: string; text: string }
+  | { type: 'image'; file: string; caption?: string }
 
 /** what the team shows you after working alone */
 export interface Presentation {
@@ -174,17 +183,20 @@ export interface Presentation {
   mode?: Mode
   title: string
   summary: string
-  built: PresentationItem[]
-  discoveries: PresentationItem[]
-  decisions: PresentationItem[]
-  ideas: PresentationItem[]
-  tryIt: string[]
-  open: string[]
+  tags: string[]
+  sections: { title: string; blocks: Block[] }[]
   notes?: string
   startedAt: number
   endedAt: number
   hours: number
-  steps: number
+}
+
+/** how often the team stops to ask, and what it may read */
+export interface Options {
+  likeClaude: boolean
+  freeCommands: boolean
+  freeReading: boolean
+  folders: string[]
 }
 
 /** something in the project that can be run or opened */

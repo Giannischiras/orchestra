@@ -21,13 +21,14 @@ export function AloneStatus({ run, onFinish }: { run: RunInfo; onFinish: () => v
     return () => clearInterval(t)
   }, [])
   const a = run.auto!
+  const rests = a.state === 'working' && (run.usage?.percent ?? 0) >= 90 && run.usage!.resetsAt < a.until
   const what = a.mode === 'research' ? 'Researching' : 'Building alone'
   return (
     <div className="mb-3 flex items-center gap-4 rounded-xl bg-panel2 px-4 py-2.5">
       <div className="min-w-0 flex-1">
-        <p className="font-medium tabular-nums">{a.state === 'wrapping' ? 'Preparing the presentation' : a.paused ? 'Paused until your Claude limit resets' : `${what}, ${clock(a.until - Date.now())} left`}</p>
+        <p className="font-medium tabular-nums">{a.state === 'wrapping' ? 'Preparing the presentation' : a.paused || rests ? `Paused until your Claude limit resets${run.usage ? `, ${until(run.usage.resetsAt)}` : ''}` : `${what}, ${clock(a.until - Date.now())} left`}</p>
         <p className="text-[12px] text-muted">
-          Until {until(a.until)}, step {a.round}.{run.usage && ` ${Math.round(run.usage.percent)}% of your 5-hour limit is used${a.state === 'working' ? ', they stop at 90%' : ''}.`}
+          Until {until(a.until)}, step {a.round}.{run.usage && ` ${Math.round(run.usage.percent)}% of your 5-hour limit is used${a.state === 'working' ? ', at 90% they wait for the next one' : ''}.`}
         </p>
       </div>
       {a.state === 'working' && <button type="button" onClick={onFinish} className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[13px] hover:border-ink">Finish and present</button>}
@@ -96,7 +97,7 @@ export function Ways({ started, hours, mode, onHours }: {
             {open === 'research'
               ? 'They only look into it, check their sources and tell you what they recommend. Nothing in your project changes.'
               : 'They decide and build without asking you, then present what they made.'}{' '}
-            Done at {until(Date.now() + pick * 3_600_000)}, or earlier if 90% of your 5-hour limit is used. Keep the Mac plugged in and open.
+            Done at {until(Date.now() + pick * 3_600_000)}, using your Claude limit as they go. At 90% of the 5-hour limit they wait for the next one, or finish early if that comes too late. Keep the Mac plugged in and open.
           </p>
           <button
             type="button"

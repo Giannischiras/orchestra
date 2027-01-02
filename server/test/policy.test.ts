@@ -199,3 +199,9 @@ it('may read what its own conversation downloaded, and nothing else in there', a
   expect(may('Write', path.join(mine, 'page.pdf'))).toBe(false)
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+it('research may search with patterns and groups, and still not run anything', async () => {
+  const { onlyLooks } = await import('../src/policy.js')
+  for (const c of [String.raw`grep -inE "uniify|\bveo\b" ~/notes/history.md | cut -c1-220; ls .orchestra/research`, String.raw`find ~/Desktop -maxdepth 5 \( -name 'A.md' -o -name 'B.pdf' \) -not -path '*/node_modules/*' | head -8`]) expect(onlyLooks(c), c).toBe(true)
+  for (const c of [String.raw`find . \( -name a \) -exec cat {} +`, String.raw`find . \( -name a \) -delete`, String.raw`grep "\$(touch x)" a`, String.raw`grep "a\"; touch x; echo \"" a`, String.raw`ls \\(touch x)`, String.raw`grep "a\\"; touch x`, String.raw`ls \; touch x`, 'grep "`touch x`" a']) expect(onlyLooks(c), c).toBe(false)
+})

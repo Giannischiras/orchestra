@@ -16,3 +16,6 @@ Icon
 .claude/
 .playwright-mcp/
 Icon?
+
+# copies of other projects, only for reading
+similar projects/

@@ -35,19 +35,22 @@ const SECRET_FILE = [
   /(^|\/)\.gnupg(\/|$)/i,
   /(^|\/)\.docker\/config\.json$/i,
   /(^|\/)\.kube\/config$/i,
+  /(^|\/)\.orchestra\/key$/i, // opens the page, where permissions are answered
   /(^|\/)\.claude(\/|$)/i, // claude code's own settings and credentials
   /(^|\/)secrets?\.(json|ya?ml|toml)$/i,
 ]
 const SECRET_OK = [/\.env\.(example|sample|template)$/i]
 /** the team may read skills, but nothing else in a .claude folder */
 const SKILLS_DIR = /(^|\/)\.claude\/skills\/(.+)$/
+/** the notes Claude Code keeps about you. Readable only when you added their folder (see options.ts) */
+const NOTES = /(^|\/)\.claude\/projects\/[^/]+\/memory(\/([^/]+\.md)?)?$/
 
 export function isSecretPath(p: string): boolean {
   // normalise first, so `.claude/skills/../settings.json` cannot sneak past the allow-list
   const norm = path.posix.normalize(p.replace(/\\/g, '/'))
   const skill = norm.match(SKILLS_DIR)
   if (skill) return isSecretPath(skill[2])
-  if (SECRET_OK.some((r) => r.test(norm))) return false
+  if (SECRET_OK.some((r) => r.test(norm)) || NOTES.test(norm)) return false
   return SECRET_FILE.some((r) => r.test(norm))
 }
 
@@ -92,8 +95,11 @@ function bashSecrets(cmd: string): boolean {
   return withoutExclusions(cmd).split(/[\s'"`=<>|;&()]+/).some((w) => w && isSecretPath(w))
 }
 
-export function checkBash(cmd: string): Decision {
-  for (const [re, why] of BASH_DENY) if (re.test(cmd)) return deny(`blocked: ${why}`)
+/** refused even when the team is as free as Claude Code itself */
+const NEVER = /sudo|piping|downloaded script|disk-level|keychain|hidden code|fork bomb|environment variables/
+
+export function checkBash(cmd: string, free = false): Decision {
+  for (const [re, why] of BASH_DENY) if ((!free || NEVER.test(why)) && re.test(cmd)) return deny(`blocked: ${why}`)
   if (bashSecrets(cmd)) return deny('blocked: touches a secrets file (.env, keys, credentials)')
   return ok
 }
@@ -118,6 +124,23 @@ export function asksAnyway(cmd: string, root: string, ...ours: string[]): string
   return undefined
 }
 
+// ---- reading without asking ----------------------------------------------------
+
+/**
+ * You let the team read the web without asking. An address can also carry something out, so a very
+ * long one still asks, and so does anything that is not a public site.
+ */
+export function plainPage(url: string): boolean {
+  try {
+    const u = new URL(url)
+    const host = u.hostname.toLowerCase()
+    return /^https?:$/.test(u.protocol) && !u.username && !u.password && (u.port === '' || u.port === '443' || u.port === '80') && url.length <= 600
+      && /\.[a-z][a-z0-9-]+$/.test(host) && !/\.(local|localhost|internal|lan|home|test|arpa)$/.test(host)
+  } catch {
+    return false
+  }
+}
+
 // ---- research only ------------------------------------------------------------
 
 const LOOKING = new Set(['ls', 'cat', 'head', 'tail', 'grep', 'rg', 'find', 'wc', 'sort', 'cut', 'tr', 'echo', 'cd', 'pwd', 'stat', 'du', 'jq', 'diff', 'basename', 'dirname', 'true', 'git'])
@@ -130,7 +153,8 @@ export function onlyLooks(cmd: string): boolean {
   const plain = cmd.replace(/\d?>\s*\/dev\/null|2>&1/g, ' ')
   // quoted text may hold ; or | (a search pattern), but never a command that runs
   if (/`|\$\(|<\(/.test(plain)) return false
-  const bare = plain.replace(/'[^']*'|"[^"\\]*"/g, 'Q')
+  // a backslash in quotes (a pattern like "\bjunior") and find's \( \) are plain text to the shell
+  const bare = plain.replace(/'[^']*'|"(?:[^"\\]|\\[^"`$])*"/g, 'Q').replace(/(?<=\s)\\[()](?=\s|$)/g, 'Q')
   if (/[><\\'"]/.test(bare) || [' ', ''].some((q) => NOT_LOOKING.test(plain.replace(/['"]/g, q)))) return false
   if (/\bsort\b/.test(bare) && /\s-\w*o/.test(plain.replace(/['"]/g, ''))) return false
   return bare.split(/&&|\|\||[;|&\n]/).map((s) => s.trim()).filter(Boolean).every((s) => {
@@ -179,24 +203,30 @@ export function insideRoot(root: string, p: string): boolean {
   return real === realRoot || real.startsWith(realRoot + path.sep)
 }
 
+/** in one of the folders you let the team read */
+export const inFolders = (folders: string[], p: string) => folders.some((f) => insideRoot(f, p))
+
 export const MEMORY = '.orchestra/memory.md'
 const PATH_KEYS = ['file_path', 'path', 'notebook_path']
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const ORCHESTRATOR_FILES = new Set([MEMORY, '.orchestra/todo.md', '.orchestra/journal.md', '.orchestra/presentation.json'])
+/** the only place the designer writes to; coders build from it */
+const DESIGNS = path.join('.orchestra', 'designs') + path.sep
 const READ_ONLY_ROLES = new Set(['researcher', 'checker', 'explorer', 'architect', 'reviewer', 'security'])
 
 /**
  * `skills` is a folder outside the project that may be read, never written. `downloads` is where
  * Claude Code keeps what this conversation itself fetched (PDFs, long pages): Read may open that.
+ * `free`: you gave the team the freedom of Claude Code (see options.ts). Keys and what each role may do stay.
  */
-export function checkTool(call: ToolCall, root: string, skills?: string, downloads?: string): Decision {
+export function checkTool(call: ToolCall, root: string, skills?: string, downloads?: string, folders: string[] = [], free = false): Decision {
   const { tool, input, agentType } = call
 
   if (tool === 'Bash') {
     const cmd = String(input.command ?? '')
-    if (READ_ONLY_ROLES.has(agentType ?? '') && /((^|[^0-9&>])>(?!&)|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\btouch\b|\bmkdir\b)/.test(cmd))
-      return deny(`blocked: the ${agentType} agent is read-only`)
-    return checkBash(cmd)
+    if ((READ_ONLY_ROLES.has(agentType ?? '') || agentType === 'designer') && /((^|[^0-9&>])>(?!&)|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\btouch\b|\bmkdir\b)/.test(cmd))
+      return deny(`blocked: the ${agentType} agent ${agentType === 'designer' ? 'writes files only with Write and Edit' : 'is read-only'}`)
+    return checkBash(cmd, free)
   }
 
   for (const k of PATH_KEYS) {
@@ -204,6 +234,9 @@ export function checkTool(call: ToolCall, root: string, skills?: string, downloa
     if (typeof v !== 'string' || !v) continue
     if (tool === 'Read' && downloads && path.isAbsolute(v) && insideRoot(downloads, v) && !isSecretPath(path.basename(v))) continue
     if (isSecretPath(v)) return deny(`blocked: ${v} looks like a secrets file`)
+    if (!WRITE_TOOLS.has(tool) && path.isAbsolute(v) && inFolders(folders, v) && !isSecretPath(realish(v))) continue
+    // Claude Code's auto mode decides about the rest of your files
+    if (free && !isSecretPath(realish(path.resolve(root, v)))) continue
     if (!insideRoot(root, v) && !(skills && !WRITE_TOOLS.has(tool) && path.isAbsolute(v) && insideRoot(skills, v))) return deny(`blocked: ${v} is outside the project`)
   }
 
@@ -213,6 +246,8 @@ export function checkTool(call: ToolCall, root: string, skills?: string, downloa
     if (!agentType && ORCHESTRATOR_FILES.has(path.relative(realish(root), realish(path.resolve(root, file))))) return ok
     if (!agentType) return deny('blocked: the orchestrator delegates code changes to the coder agents')
     if (READ_ONLY_ROLES.has(agentType)) return deny(`blocked: the ${agentType} agent is read-only`)
+    if (agentType === 'designer' && !path.relative(realish(root), realish(path.resolve(root, file))).startsWith(DESIGNS))
+      return deny('blocked: the designer writes only in .orchestra/designs/, the coder changes the project')
     if (agentType === 'docs' && !/\.(md|mdx|rst|txt)$/i.test(file))
       return deny('blocked: the docs agent may only edit documentation files')
     if (agentType === 'tester' && !/(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$|^test_|\/test_/i.test(file))

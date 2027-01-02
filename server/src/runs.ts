@@ -14,11 +14,12 @@ import { kickoff, type Auto } from './auto.js'
 import { excludeOrchestraDir, memoryFile, memoryTemplate, readMemory, writeMemory } from './projects.js'
 import { isInstalled, provideSkills } from './skills.js'
 import { statusLine, type Usage } from './usage.js'
+import { isHeld } from './presentation.js'
 import { copyIndex } from './undo.js'
 import { forgetRead } from './quality.js'
 import { readCrew } from './crew.js'
-import { readOptions } from './options.js'
-import { agentsJson, ORCHESTRATOR_PROMPT, ORCHESTRATOR_SKILLS, wishes } from './team.js'
+import { notesDir, readOptions } from './options.js'
+import { agentsJson, foldersNote, freeNote, ORCHESTRATOR_PROMPT, ORCHESTRATOR_SKILLS, wishes } from './team.js'
 
 export { HOME }
 
@@ -73,6 +74,12 @@ export interface Run {
   events: RunEvent[]
   /** this session was started with commands in the sandbox running without asking */
   free?: boolean
+  /** it works like your own Claude Code, in auto mode */
+  like?: boolean
+  /** it reads the web without asking */
+  reads?: boolean
+  /** folders outside the project it may read */
+  folders?: string[]
   /** the last part of the terminal output, replayed to a browser that (re)connects */
   scrollback: string
   /** messages sent from the page that Claude Code has not picked up yet */
@@ -302,7 +309,7 @@ export function loadRuns(): Run[] {
   return ids.flatMap((id) => {
     try {
       const s = JSON.parse(fs.readFileSync(stateFile(id), 'utf8'))
-      if (!fs.existsSync(s.repo) || !s.sessionId) return []
+      if (!fs.existsSync(s.repo) || !s.sessionId || !s.prompt) return []
       if (s.worktree) moveIntoProject(s)
       return [{ ...s, hookToken: newToken(), scrollback: '', sent: [], asks: new Map(), lastSign: Date.now() } as Run]
     } catch {
@@ -347,12 +354,20 @@ export function startRun(o: StartOptions): Run {
     auto: o.auto,
     lastSign: Date.now(),
   }
-  launch(run, o, o.auto ? `${o.prompt}\n\n${kickoff(o.auto)}` : o.prompt)
+  launch(run, o, o.auto ? `${o.prompt}\n\n${kickoff(o.auto)}` : o.prompt || undefined)
   return run
 }
 
-/** start Claude Code for a run, or bring its conversation back with a new message */
-export function launch(run: Run, o: LaunchOptions, text: string): void {
+const readNotes = (dir: string) => {
+  try {
+    return fs.readFileSync(path.join(dir, 'MEMORY.md'), 'utf8').slice(0, 25_000)
+  } catch {
+    return ''
+  }
+}
+
+/** start Claude Code for a run, or bring its conversation back. Without a message it just opens and waits for you to type */
+export function launch(run: Run, o: LaunchOptions, text?: string): void {
   const memory = readMemory(run.repo)
   const crew = readCrew()
   // the skills are in a folder of this run, so nothing is added to the project
@@ -364,27 +379,33 @@ export function launch(run: Run, o: LaunchOptions, text: string): void {
   const cache = path.join(HOME, 'cache')
   fs.mkdirSync(cache, { recursive: true })
   const settingsPath = path.join(runDir(run.id), 'settings.json')
-  run.free = readOptions().freeCommands
-  fs.writeFileSync(settingsPath, JSON.stringify({ ...hookSettings(o.port, run.id), ...sandbox(cache, o.port, run.free), statusLine: statusLine(runDir(run.id)) }, null, 2), { mode: 0o600 })
+  const options = readOptions()
+  run.like = options.likeClaude
+  run.free = options.freeCommands
+  run.reads = options.freeReading
+  run.folders = options.folders
+  const notes = notesDir()
+  const limits = run.like ? { autoContinueAtUsageLimit: true } : sandbox(cache, o.port, run.free)
+  fs.writeFileSync(settingsPath, JSON.stringify({ ...hookSettings(o.port, run.id), ...limits, statusLine: statusLine(runDir(run.id)) }, null, 2), { mode: 0o600 })
 
-  run.sent.push(text)
+  if (text) run.sent.push(text)
   run.status = 'running'
   run.exitCode = undefined
-  run.idleSince = undefined
+  run.idleSince = text ? undefined : Date.now()
   run.lastSign = Date.now()
   run.ready = false
   run.trustAsked = false
   run.scrollback = ''
   const args = [
-    '--agents', agentsJson(isInstalled, crew),
+    '--agents', agentsJson(isInstalled, crew, run.like ? freeNote(notes) : undefined),
     '--settings', settingsPath,
-    '--append-system-prompt', `${ORCHESTRATOR_PROMPT}${leadSkills.length ? `\n\nSkills you can open with the Skill tool when useful: ${leadSkills.join(', ')}.` : ''}${crew.orchestrator?.note ? `\n\n${wishes(crew.orchestrator.note)}` : ''}\n\n<project_memory file=".orchestra/memory.md">\n${memory.slice(0, 20_000)}\n</project_memory>`,
+    '--append-system-prompt', `${ORCHESTRATOR_PROMPT}${leadSkills.length ? `\n\nSkills you can open with the Skill tool when useful: ${leadSkills.join(', ')}.` : ''}${crew.orchestrator?.note ? `\n\n${wishes(crew.orchestrator.note)}` : ''}${run.folders.length ? `\n\n${foldersNote(run.folders)}` : ''}${run.like ? `\n\n${freeNote(notes, readNotes(notes))}` : ''}\n\n<project_memory file=".orchestra/memory.md">\n${memory.slice(0, 20_000)}\n</project_memory>`,
     '--model', crew.orchestrator?.model ?? 'opus',
-    '--permission-mode', run.permissionMode,
+    '--permission-mode', run.like ? 'auto' : run.permissionMode,
     '-n', `orchestra ${run.id}`,
     `--add-dir=${kit}`,
     ...(run.sessionId ? ['--resume', run.sessionId] : []),
-    text,
+    ...(text ? [text] : []),
   ]
   const claude = process.env.ORCHESTRA_CLAUDE_BIN ?? 'claude'
   const term = pty.spawn(claude, args, {
@@ -434,6 +455,7 @@ export function publicRun(r: Run, usage?: Usage) {
     status: r.status,
     createdAt: r.createdAt,
     exitCode: r.exitCode,
+    presents: isHeld(runDir(r.id)),
     auto: r.auto && { mode: r.auto.mode ?? 'build', hours: r.auto.hours, startedAt: r.auto.startedAt, until: r.auto.until, round: r.auto.round, state: r.auto.state, paused: !!r.auto.paused, usedUp: r.auto.usedUp },
     usage,
   }

@@ -147,8 +147,7 @@ export const FURNITURE: Placed[] = [
   { type: 'SMALL_TABLE', col: 21, row: 12 },
   { type: 'COFFEE', col: 21, row: 12 },
   { type: 'COFFEE', col: 18, row: 11 },
-  { type: 'LARGE_PLANT', col: 11, row: 11 },
-  { type: 'CACTUS', col: 14, row: 11 },
+  ...desk(12, 10, 'designer'),
 ]
 
 export type Dir = 'down' | 'up' | 'right' | 'left'
@@ -167,6 +166,7 @@ export const SEATS: Record<string, Spot[]> = {
   reviewer: [{ x: 12, y: 8, dir: 'up' }],
   security: [{ x: 16, y: 8, dir: 'up' }],
   tester: [{ x: 20, y: 8, dir: 'up' }],
+  designer: [{ x: 13, y: 12, dir: 'up' }],
   // a desk that is free: the two of them write and check at different times
   checker: [{ x: 20, y: 4, dir: 'up' }, { x: 20, y: 8, dir: 'up' }],
   researcher: [

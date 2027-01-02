@@ -1,7 +1,9 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
-import { useEffect, useRef } from 'react'
-import type { Socket } from './api'
+import { useEffect, useRef, useState } from 'react'
+import { api, type Socket } from './api'
+import { onTheme, terminalColors } from './theme'
+import { errorText } from './ui'
 
 interface Entry {
   term: Terminal
@@ -9,16 +11,24 @@ interface Entry {
   el: HTMLDivElement
 }
 
+/** the open terminals change colour with the page */
+onTheme(() => terms.forEach((e) => (e.term.options.theme = terminalColors())))
+
 /** one xterm per run, kept alive while you switch tabs */
 const terms = new Map<string, Entry>()
+/** the ones where something was written */
+const used = new Set<string>()
 
 export function writeToTerminal(runId: string, data: string) {
+  if (data) used.add(runId)
   const e = terms.get(runId)
   if (e) e.term.write(data)
   else pending.set(runId, (pending.get(runId) ?? '') + data) // not opened yet
 }
 
 export function resetTerminal(runId: string, data: string) {
+  if (data) used.add(runId)
+  else used.delete(runId)
   const e = terms.get(runId)
   if (!e) {
     pending.set(runId, data)
@@ -32,6 +42,12 @@ const pending = new Map<string, string>()
 
 export function TerminalView({ runId, socket }: { runId: string; socket: Socket }) {
   const host = useRef<HTMLDivElement>(null)
+  const [empty, setEmpty] = useState(!used.has(runId))
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    const t = setInterval(() => setEmpty(!used.has(runId)), 200)
+    return () => clearInterval(t)
+  }, [runId])
 
   useEffect(() => {
     let e = terms.get(runId)
@@ -44,7 +60,9 @@ export function TerminalView({ runId, socket }: { runId: string; socket: Socket 
         cursorBlink: true,
         scrollback: 5000,
         allowProposedApi: false,
-        theme: { background: '#161616', foreground: '#ededed', cursor: '#ededed', selectionBackground: '#444444' },
+        theme: terminalColors(),
+        // Claude Code picks its colours for a light or a dark background, so unreadable ones are corrected
+        minimumContrastRatio: 4.5,
       })
       const fit = new FitAddon()
       term.loadAddon(fit)
@@ -66,6 +84,8 @@ export function TerminalView({ runId, socket }: { runId: string; socket: Socket 
     }
     // the size has to be right before the saved output is written, or its lines wrap in the wrong place
     doFit()
+    // Claude Code sleeps until somebody needs it. it starts with the size it is shown in
+    api.open(runId, entry.term.cols, entry.term.rows).catch((x) => setErr(errorText(x)))
     const p = pending.get(runId)
     if (p) {
       entry.term.write(p)
@@ -80,5 +100,10 @@ export function TerminalView({ runId, socket }: { runId: string; socket: Socket 
     }
   }, [runId, socket])
 
-  return <div ref={host} className="h-full w-full overflow-hidden bg-term p-3" />
+  return (
+    <div className="relative h-full">
+      <div ref={host} className="h-full w-full overflow-hidden bg-term p-3" />
+      {empty && <p className="absolute inset-0 bg-term p-4 text-[13px] text-muted">{err || 'Starting Claude Code…'}</p>}
+    </div>
+  )
 }

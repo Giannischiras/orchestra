@@ -9,6 +9,8 @@ import path from 'node:path'
 export interface Usage {
   /** 0 to 100 */
   percent: number
+  /** the same for the 7-day limit */
+  week?: number
   resetsAt: number
 }
 
@@ -27,10 +29,11 @@ export function statusLine(runDir: string) {
 /** missing before the first answer, on an API key, and once the 5 hours are over */
 export function parseUsage(raw: string, now = Date.now()): Usage | undefined {
   try {
-    const w = JSON.parse(raw)?.rate_limits?.five_hour
+    const limits = JSON.parse(raw)?.rate_limits
+    const w = limits?.five_hour
     const resetsAt = Number(w?.resets_at) * 1000
     if (typeof w?.used_percentage !== 'number' || !(resetsAt > now)) return undefined
-    return { percent: Math.min(100, Math.max(0, w.used_percentage)), resetsAt }
+    return { percent: Math.min(100, Math.max(0, w.used_percentage)), resetsAt, ...(typeof limits.seven_day?.used_percentage === 'number' ? { week: limits.seven_day.used_percentage } : {}) }
   } catch {
     return undefined
   }

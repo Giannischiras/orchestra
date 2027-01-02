@@ -56,7 +56,7 @@ export function Composer({ office, value, onChange, onSend, busy, disabled, plac
 
   return (
     <form
-      className="relative mx-auto w-full max-w-[780px] shrink-0 px-5 pt-1 pb-3"
+      className="relative mx-auto w-full max-w-[780px] shrink-0 px-3 pt-1 pb-3"
       onSubmit={(e) => {
         e.preventDefault()
         onSend()
@@ -155,7 +155,7 @@ export function Composer({ office, value, onChange, onSend, busy, disabled, plac
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
         </button>
       </div>
-      {footer && <div className="mt-2 flex items-center justify-between gap-3">{footer}</div>}
+      {footer && <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">{footer}</div>}
     </form>
   )
 }

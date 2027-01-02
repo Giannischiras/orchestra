@@ -183,6 +183,9 @@ interface Msg {
   body: string
 }
 
+/** the presentation that waits in this chat, until you press OK */
+export const NOW = 'now'
+
 /** the run's events as a conversation */
 function conversation(events: RunEvent[]): Msg[] {
   const names = namesOf(events)
@@ -215,7 +218,7 @@ function conversation(events: RunEvent[]): Msg[] {
         out.push({ ...base, line: true, body: e.text ?? '', back: e.seq })
         break
       case 'presentation':
-        out.push({ ...base, body: e.text ?? '', show: e.body })
+        out.push({ ...base, body: e.text ?? '', show: e.body ?? NOW })
         break
       case 'question':
         if (e.body) out.push({ ...base, body: e.body })
@@ -299,7 +302,7 @@ function Mine({ project, body, title, first, onUndo }: { project: string; body: 
 }
 
 /** the group chat: you, the orchestrator and every agent under its own name */
-export function Chat({ project, events, asks, office, working, started, stuck, onTerminal, onPresent, jump }: {
+export function Chat({ project, events, asks, office, working, started, stuck, onTerminal, onPresent, presents, jump }: {
   events: RunEvent[]
   asks: Ask[]
   office: Office
@@ -310,6 +313,8 @@ export function Chat({ project, events, asks, office, working, started, stuck, o
   stuck: boolean
   onTerminal: () => void
   onPresent: (id: string) => void
+  /** its presentation is still there */
+  presents: boolean
   jump: { seq: number; inDetails: boolean } | null
   /** the project's folder */
   project: string
@@ -375,7 +380,7 @@ export function Chat({ project, events, asks, office, working, started, stuck, o
         lastTop.current = el.scrollTop
       }}
     >
-      <div className="mx-auto flex min-h-full max-w-[780px] flex-col justify-end px-5 py-5" aria-live="polite">
+      <div className="mx-auto flex min-h-full max-w-[780px] flex-col justify-end px-3 py-4" aria-live="polite">
         {msgs.map((m, i) => {
           const prev = msgs[i - 1]
           const next = msgs[i + 1]
@@ -407,9 +412,9 @@ export function Chat({ project, events, asks, office, working, started, stuck, o
               {first && <Name>{m.name}</Name>}
               <Row office={office} face={same(next) ? undefined : m}>
                 <div title={title} className={`w-fit max-w-full rounded-[18px] bg-panel2 px-3.5 py-2 ${first ? '' : 'mt-0.5'} ${m.bad ? 'text-bad' : ''}`}>
-                  {m.show && <p className="text-[13px] text-muted">We are ready to show you what we did.</p>}
+                  {m.show && <p className="text-[13px] text-muted">{m.show === NOW && !presents ? 'You closed this presentation.' : 'We are ready to show you what we did.'}</p>}
                   {m.fold ? <Folded key={jump?.seq === m.key ? 'found' : 'fold'} shown={jump?.seq === m.key}><Answer text={m.body} /></Folded> : <Answer text={m.body} />}
-                  {m.show && <button onClick={() => onPresent(m.show!)} className="mt-2 mb-1 rounded-full bg-mine px-4 py-1.5 font-medium text-white">Open the presentation</button>}
+                  {m.show && (m.show !== NOW || presents) && <button onClick={() => onPresent(m.show!)} className="mt-2 mb-1 rounded-full bg-mine px-4 py-1.5 font-medium text-white">Open the presentation</button>}
                   {m.more && <Details key={jump?.seq === m.key && jump.inDetails ? 'found' : 'more'} text={m.more} shown={jump?.seq === m.key && jump.inDetails} />}
                 </div>
               </Row>

@@ -3,17 +3,18 @@ import { api } from './api'
 import { Avatar } from './Avatar'
 import type { Office } from './office/engine'
 import { TEAM } from './team'
-import type { RoleInfo, SkillStatus } from './types'
-import { btn, btnPrimary, errorText, link } from './ui'
+import type { Options, RoleInfo, SkillStatus } from './types'
+import { btn, btnPrimary, errorText, field, link } from './ui'
 
 const MODELS = [
   { id: 'opus', name: 'Opus', about: 'thinks deepest, uses the most of your limit' },
   { id: 'sonnet', name: 'Sonnet', about: 'good at nearly everything, uses less' },
   { id: 'haiku', name: 'Haiku', about: 'fast and light, for simple work' },
 ]
-const MAY: Record<string, string> = { coder: 'Changes files', tester: 'Changes only tests', docs: 'Changes only documentation' }
+const MAY: Record<string, string> = { designer: 'Makes designs, changes no code', coder: 'Changes files', tester: 'Changes only tests', docs: 'Changes only documentation' }
 const LEARN: Record<string, string> = {
   orchestrator: 'For example: keep everything as simple as possible, and ask me before adding a package.',
+  designer: 'For example: I like warm colours and big type, and I do not want blue.',
   coder: 'For example: write comments in Greek and prefer plain CSS.',
   researcher: 'For example: prefer sources from this year and look for prices in Greece.',
 }
@@ -153,40 +154,72 @@ function Skills({ st, onChange }: { st: SkillStatus; onChange: (s: SkillStatus) 
   )
 }
 
-/** how often the team stops to ask you */
-function Commands() {
-  const [free, setFree] = useState<boolean>()
+/** how often the team stops to ask you, and what it may read */
+function Permissions() {
+  const [o, setO] = useState<Options>()
+  const [folders, setFolders] = useState('')
   const [saved, setSaved] = useState(false)
   const [err, setErr] = useState('')
+  const take = (next: Options) => {
+    setO(next)
+    setFolders(next.folders.join('\n'))
+  }
   useEffect(() => {
-    api.options().then((o) => setFree(o.freeCommands), (e) => setErr(errorText(e)))
+    api.options().then(take, (e) => setErr(errorText(e)))
   }, [])
-  const choose = (freeCommands: boolean) => {
+  const save = (change: Partial<Options>) => {
     setErr('')
     setSaved(false)
-    api.saveOptions({ freeCommands }).then((o) => {
-      setFree(o.freeCommands)
+    api.saveOptions(change).then((next) => {
+      if (change.folders) take(next)
+      else setO(next)
       setSaved(true)
     }, (e) => setErr(errorText(e)))
   }
-  const ways = [
-    { on: false, name: 'Ask me about every command', about: 'You see each one before it runs.' },
-    { on: true, name: 'Run commands in the sandbox without asking', about: 'Tests, builds and the like just run. They can write only in the project and reach only package registries.' },
-  ]
+  const choice = (key: 'likeClaude' | 'freeCommands' | 'freeReading', legend: string, ways: { on: boolean; name: string; about: string }[]) => (
+    <fieldset className="mt-8">
+      <legend className="font-semibold">{legend}</legend>
+      {ways.map((w) => (
+        <label key={w.name} className="mt-3 flex cursor-pointer items-baseline gap-2.5">
+          <input type="radio" name={key} disabled={!o} checked={o?.[key] === w.on} onChange={() => save({ [key]: w.on })} className="accent-mine" />
+          <span>{w.name}<span className="block text-muted">{w.about}</span></span>
+        </label>
+      ))}
+    </fieldset>
+  )
+  const typed = folders.split('\n').map((x) => x.trim()).filter(Boolean)
+  const changed = !!o && typed.join('\n') !== o.folders.join('\n')
   return (
     <div className="mx-auto max-w-[640px]">
-      <h3 className="text-[24px] font-semibold">Commands</h3>
-      <fieldset className="mt-6">
-        <legend>When the team wants to run a command</legend>
-        {ways.map((w) => (
-          <label key={w.name} className="mt-4 flex cursor-pointer items-baseline gap-2.5">
-            <input type="radio" name="commands" disabled={free === undefined} checked={free === w.on} onChange={() => choose(w.on)} className="accent-mine" />
-            <span>{w.name}<span className="block text-muted">{w.about}</span></span>
-          </label>
-        ))}
-      </fieldset>
-      <p className="mt-6">You are always asked before a command that deletes or moves files, changes git, looks outside the project or leaves the sandbox. But a script the team runs can also change or delete files in the project.</p>
-      <p className="mt-4 text-[13px] text-muted">{err ? <span className="text-bad">{err}</span> : saved ? 'Saved. New chats start with it.' : 'For all projects, from the next chat on.'}</p>
+      <h3 className="text-[24px] font-semibold">Permissions</h3>
+      <p className="mt-2 text-muted">For all projects. A chat takes them when it starts or wakes up.</p>
+      {choice('likeClaude', 'How free the team is', [
+        { on: false, name: 'Careful', about: 'They stay in the project and ask about the rest. You choose below what they may do without asking.' },
+        { on: true, name: 'Like my own Claude Code', about: 'Every agent works in Claude Code\'s auto mode. They know the notes Claude Code keeps about you, read your files outside the project, use your Chrome, and run commands without the sandbox. Auto mode checks what they do and stops for risky things.' },
+      ])}
+      {o?.likeClaude ? (
+        <p className="mt-6">Keys, passwords and .env files stay closed, and reviewers and researchers still change nothing. While you are away, what auto mode would ask you about is left for you. They act with your files and your logged-in browser, so a harmful web page could do more damage than in Careful.</p>
+      ) : (
+        <>
+      {choice('freeReading', 'When the team wants to read a web page', [
+        { on: false, name: 'Ask me about every new site', about: 'You see each address before it opens.' },
+        { on: true, name: 'Read public pages without asking', about: 'Searches and pages just open. Very long addresses and pages on your own network still ask.' },
+      ])}
+      <div className="mt-8">
+        <label htmlFor="folders" className="font-semibold">Folders the team may read</label>
+        <p className="mt-1 text-muted">Outside the project, such as the one with your CV. One per line. They can read what is in them, never change it.</p>
+        <textarea id="folders" rows={4} spellCheck={false} value={folders} disabled={!o} onChange={(e) => setFolders(e.target.value)} placeholder="~/Documents/CV" className={`${field} mt-3 font-mono text-[13px]`} />
+        {changed && <button className={`${btnPrimary} mt-2`} onClick={() => save({ folders: typed })}>Save folders</button>}
+        <p className="mt-3 text-muted">With both of these on, a web page with hidden instructions could try to make an agent put something from these folders into an address. The team is told not to, but add only folders you need.</p>
+      </div>
+      {choice('freeCommands', 'When the team wants to run a command', [
+        { on: false, name: 'Ask me about every command', about: 'You see each one before it runs.' },
+        { on: true, name: 'Run commands in the sandbox without asking', about: 'Tests, builds and the like just run. They can write only in the project and reach only package registries.' },
+      ])}
+      <p className="mt-4">You are always asked before a command that deletes or moves files, changes git, looks outside the project and these folders, or leaves the sandbox. But a script the team runs can also change or delete files in the project.</p>
+        </>
+      )}
+      <p role="status" className="mt-4 text-[13px] text-muted">{err ? <span className="text-bad">{err}</span> : saved && 'Saved.'}</p>
     </div>
   )
 }
@@ -230,13 +263,13 @@ export function TeamView({ roles, office, onRoles, onClose }: { roles: RoleInfo[
                 <span className="flex-1">Skills</span>
                 {st && st.installed < st.total && <span className="text-[12px] text-link">{st.total - st.installed} to install</span>}
               </button>
-              <button onClick={() => setAt('commands')} aria-current={at === 'commands' ? 'page' : undefined} className={`${row(at === 'commands')} min-h-11`}>Commands</button>
+              <button onClick={() => setAt('permissions')} aria-current={at === 'permissions' ? 'page' : undefined} className={`${row(at === 'permissions')} min-h-11`}>Permissions</button>
             </li>
           </ul>
         </nav>
         <div className="min-w-0 flex-1 overflow-auto px-6 py-10">
           {err && <p className="mb-6 text-[13px] text-bad">{err}</p>}
-          {r ? <Member key={r.role} r={r} office={office} about={about} onSaved={onRoles} /> : at === 'commands' ? <Commands /> : st && <Skills st={st} onChange={setSt} />}
+          {r ? <Member key={r.role} r={r} office={office} about={about} onSaved={onRoles} /> : at === 'permissions' ? <Permissions /> : st && <Skills st={st} onChange={setSt} />}
         </div>
       </div>
     </div>

@@ -11,12 +11,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocket, WebSocketServer } from 'ws'
-import { decideAlone, isOn, kickoff, listPresentations, newAuto, nextStep, NUDGE, readPresentation, roundPrompt, runsLow, savePresentation, wrapPrompt, type Mode } from './auto.js'
+import { canRest, decideAlone, isOn, kickoff, newAuto, nextStep, NUDGE, roundPrompt, runsLow, wrapPrompt, type Mode } from './auto.js'
+import { dropPresentation, heldPresentation, holdPresentation, listPresentations, readPresentation } from './presentation.js'
 import { readCrew, saveWish } from './crew.js'
 import { readOptions, saveOptions } from './options.js'
 import { listDesigns, stopDesigns } from './designs.js'
 import { changeTodo, readTodo, type TodoChange } from './todo.js'
-import { addFile, MAX_FILE, readFile } from './files.js'
+import { addFile, MAX_FILE, readFile, readPicture } from './files.js'
 import { askFrom, decisionFor, handleHook, type HookPayload } from './hooks.js'
 import {
   checkDelete, checkNewProject, createProject, defaultLocation, deleteProject, enableGit, findProject, githubStatus, listProjects, locations,
@@ -30,7 +31,7 @@ import { listReports, openedPages } from './quality.js'
 import { installSkills, skillStatus } from './skills.js'
 import { roles } from './team.js'
 import { agentLog } from './transcript.js'
-import { asksTrust, chooseYes } from './trust.js'
+import { asksTrust, atPrompt, chooseYes } from './trust.js'
 import { changesBack, goBack, snapshot } from './undo.js'
 import { readUsage, type Usage } from './usage.js'
 
@@ -99,12 +100,17 @@ function pushEvent(run: Run, e: Omit<RunEvent, 'seq' | 'ts' | 'runId'>) {
   run.events.push(ev)
   saveSoon(run)
   broadcast({ t: 'event', event: ev })
+  // a chat that was opened empty gets its name from the first thing you write
+  if (!run.prompt && (ev.kind === 'prompt' || ev.kind === 'message') && ev.body) {
+    run.prompt = ev.body.slice(0, 8000)
+    broadcast({ t: 'run', run: shown(run) })
+  }
 }
 
 /** keep a permission request open until it is answered on the page, in the terminal, or never */
 function holdAsk(run: Run, payload: HookPayload, res: http.ServerResponse) {
   const ask = askFrom(run, crypto.randomBytes(6).toString('hex'), payload)
-  if (isOn(run.auto)) return send(res, 200, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: decideAlone(ask) } })
+  if (isOn(run.auto)) return send(res, 200, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: decideAlone(ask, run.like) } })
   const reply = (decision: Record<string, unknown> | null) => {
     if (!run.asks.delete(ask.id)) return
     broadcast({ t: 'ask_done', runId: run.id, id: ask.id })
@@ -153,6 +159,11 @@ const launchOptions = (cols?: number, rows?: number): LaunchOptions => ({
   onData: (r, data) => {
     broadcast({ t: 'pty', runId: r.id, data })
     holdTrust(r)
+    // opened without a message no hook comes, so its own screen has to tell
+    if (!r.ready && atPrompt(r.scrollback)) {
+      r.ready = true
+      for (const { ask, reply } of [...r.asks.values()]) if (ask.tool === 'TrustProject') reply(null)
+    }
   },
   onExit: (r) => {
     // Claude Code closed by itself while the team was on its own: the timer wakes it up again
@@ -160,6 +171,12 @@ const launchOptions = (cols?: number, rows?: number): LaunchOptions => ({
       r.auto.failures++
       r.status = 'running'
       r.idleSince = Date.now()
+    }
+    // opened and closed again without a word: nothing to keep
+    if (!r.prompt && !r.gone) {
+      runs.delete(r.id)
+      deleteRun(r)
+      return broadcast({ t: 'removed', runId: r.id })
     }
     saveSoon(r)
     broadcast({ t: 'run', run: shown(r) })
@@ -257,8 +274,8 @@ function finishAuto(run: Run) {
   const a = run.auto!
   a.state = 'done'
   if (a.paused) run.term?.write('\x1b') // do not go on when the limit resets, the time is up
-  const p = savePresentation(run, a)
-  pushEvent(run, { kind: 'presentation', agentId: 'main', agentType: 'orchestrator', text: p.title, body: p.id })
+  const p = holdPresentation(run, a, runDir(run.id))
+  pushEvent(run, { kind: 'presentation', agentId: 'main', agentType: 'orchestrator', text: p.title })
   broadcast({ t: 'run', run: shown(run) })
 }
 
@@ -281,7 +298,7 @@ function tick() {
       }
       if (step === 'wrap') {
         // not when the time is up anyway, or you pressed Finish
-        if (a.state === 'working' && runsLow(usage) && Date.now() < a.until) {
+        if (a.state === 'working' && runsLow(usage) && !canRest(a, usage) && Date.now() < a.until) {
           a.usedUp = Math.round(usage.percent)
           line(run, `${a.usedUp}% of your 5-hour limit is used, so the team is wrapping up`)
         }
@@ -405,7 +422,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === '/api/options' && req.method === 'GET') return send(res, 200, readOptions())
-      if (url.pathname === '/api/options' && req.method === 'POST') return send(res, 200, saveOptions(await readJson(req, 1000)))
+      if (url.pathname === '/api/options' && req.method === 'POST') return send(res, 200, saveOptions(await readJson(req, 20_000)))
 
       if (url.pathname === '/api/skills' && req.method === 'GET') return send(res, 200, skillStatus())
       if (url.pathname === '/api/skills/install' && req.method === 'POST') {
@@ -459,6 +476,10 @@ const server = http.createServer(async (req, res) => {
           const f = readFile(p.path, url.searchParams.get('file') ?? '')
           return f ? send(res, 200, f) : send(res, 404, { error: 'this file is gone' })
         }
+        if (what === 'picture' && req.method === 'GET') {
+          const f = readPicture(p.path, url.searchParams.get('file') ?? '')
+          return f ? send(res, 200, f) : send(res, 404, { error: 'this picture is gone' })
+        }
         if (what === 'file' && req.method === 'POST') return send(res, 200, { file: addFile(p.path, String(body.name ?? ''), Buffer.from(String(body.data ?? ''), 'base64')) })
         if (what === 'preview') {
           if (req.method === 'POST') {
@@ -503,25 +524,26 @@ const server = http.createServer(async (req, res) => {
         const prompt = String(body.prompt ?? '').trim()
         const mode: PermissionMode = body.permissionMode === 'acceptEdits' ? 'acceptEdits' : 'default'
         const hours = hoursFrom(body.hours)
-        if (!prompt || prompt.length > 8000) return send(res, 400, { error: 'write a task (max 8000 characters)' })
+        // without a task it opens Claude Code and waits for you to type in its terminal
+        if ((!prompt && body.open !== true) || prompt.length > 8000) return send(res, 400, { error: 'write a task (max 8000 characters)' })
         if (!p) return send(res, 400, { error: 'pick a project' })
         if (hours && aloneIn(repo)) return send(res, 409, { error: 'a team is already working alone in this project' })
         const run = startRun({
           repo,
           prompt,
           permissionMode: mode,
-          auto: hours ? newAuto(hours, Date.now(), modeFrom(body.mode)) : undefined,
+          auto: hours && prompt ? newAuto(hours, Date.now(), modeFrom(body.mode)) : undefined,
           ...launchOptions(Number(body.cols) || undefined, Number(body.rows) || undefined),
         })
         runs.set(run.id, run)
-        pushEvent(run, { kind: 'run_start', agentId: 'main', agentType: 'orchestrator', text: prompt.slice(0, 200), body: prompt, tree: snapshot(repo, undoDir(run.id)) })
-        if (hours) line(run, leaving(hours, modeFrom(body.mode)))
+        if (prompt) pushEvent(run, { kind: 'run_start', agentId: 'main', agentType: 'orchestrator', text: prompt.slice(0, 200), body: prompt, tree: snapshot(repo, undoDir(run.id)) })
+        if (hours && prompt) line(run, leaving(hours, modeFrom(body.mode)))
         keepAwake()
         broadcast({ t: 'run', run: shown(run) })
         return send(res, 200, shown(run))
       }
 
-      const m = url.pathname.match(/^\/api\/runs\/([a-f0-9]+)\/(diff|changes|sources|agent|auto|message|answer|undo|stop|delete)$/)
+      const m = url.pathname.match(/^\/api\/runs\/([a-f0-9]+)\/(diff|changes|sources|agent|auto|open|message|answer|undo|presentation|stop|delete)$/)
       if (m) {
         const run = runs.get(m[1])
         if (!run) return send(res, 404, { error: 'no such run' })
@@ -529,6 +551,15 @@ const server = http.createServer(async (req, res) => {
         if (m[2] === 'agent') return send(res, 200, { lines: agentLog(run, url.searchParams.get('id') ?? '') })
         if (m[2] === 'sources') return send(res, 200, openedPages(run.events))
         if (m[2] === 'changes') return send(res, 200, changeStats(run))
+        if (m[2] === 'presentation') {
+          if (req.method === 'GET') {
+            const held = heldPresentation(runDir(run.id))
+            return held ? send(res, 200, held) : send(res, 404, { error: 'this presentation is gone' })
+          }
+          dropPresentation(runDir(run.id), run.repo)
+          broadcast({ t: 'run', run: shown(run) })
+          return send(res, 200, { ok: true })
+        }
         if (m[2] === 'undo') {
           const body = req.method === 'POST' ? await readJson(req, 1000) : { seq: url.searchParams.get('seq') }
           const point = run.events[Number(body.seq)]
@@ -550,6 +581,15 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, { ok: true })
         }
         if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' })
+        if (m[2] === 'open') {
+          // you look at its terminal: wake Claude Code up, without saying anything to it
+          const body = await readJson(req, 1000)
+          if (!run.term && !isOn(run.auto)) {
+            launch(run, launchOptions(Number(body.cols) || undefined, Number(body.rows) || undefined))
+            broadcast({ t: 'run', run: shown(run) })
+          }
+          return send(res, 200, { ok: true })
+        }
         if (m[2] === 'message') {
           const text = String((await readJson(req, 100_000)).text ?? '').trim()
           if (!text || text.length > 8000) return send(res, 400, { error: 'write a message (max 8000 characters)' })
@@ -582,7 +622,7 @@ const server = http.createServer(async (req, res) => {
           if (!run.sessionId) return send(res, 409, { error: 'answer the open question first' })
           run.auto = newAuto(hours, Date.now(), modeFrom(body.mode))
           line(run, leaving(hours, modeFrom(body.mode)))
-          for (const { ask, reply } of [...run.asks.values()]) reply(decideAlone(ask))
+          for (const { ask, reply } of [...run.asks.values()]) reply(decideAlone(ask, run.like))
           tell(run, kickoff(run.auto))
           keepAwake()
           saveSoon(run)

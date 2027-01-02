@@ -42,7 +42,7 @@ export function openedPages(events: RunEvent[]): Page[] {
 /** links in a presentation that nobody opened */
 export function unopenedLinks(presentation: string, events: RunEvent[]): string[] {
   const opened = new Set(openedPages(events).map((p) => pageKey(p.url)))
-  const links = [...presentation.matchAll(/"(https?:\/\/[^"\\\s]+)"/g)].map((m) => m[1])
+  const links = [...presentation.matchAll(/["(](https?:\/\/[^"\\\s)]+)(?=["\\)])/g)].map((m) => m[1])
   return [...new Set(links)].filter((l) => !opened.has(pageKey(l)) && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(l))
 }
 
@@ -133,6 +133,11 @@ export function notDoneYet(events: RunEvent[], agentId: string, agentType: strin
     const lastEdit = did.findLastIndex((e) => EDITS.has(e.tool ?? '') && !PROSE.test(e.text ?? ''))
     if (lastEdit >= 0 && !did.slice(lastEdit + 1).some((e) => e.tool === 'Bash'))
       return 'You changed code and ran nothing afterwards. Run the narrowest check that proves it works (the related tests, a type check, or the program itself) and fix what it shows. If it cannot be run, or the user asked you not to, say so plainly. Then write your whole final message again, with the command and its result under [details].'
+  }
+  if (agentType === 'designer') {
+    const lastPage = did.findLastIndex((e) => EDITS.has(e.tool ?? '') && !PROSE.test(e.text ?? ''))
+    if (lastPage >= 0 && !did.slice(lastPage + 1).some((e) => /browser_take_screenshot$/.test(e.tool ?? '')))
+      return 'You changed a design and did not look at it afterwards. Open it in the browser tools, take screenshots at 390 and 1280px, compare them with the apps you learned from and fix what is weak. If there is no browser, say so plainly. Then write your whole final message again.'
   }
   if (agentType === 'researcher' && did.some((e) => e.tool === 'WebSearch')) {
     const pages = openedPages(since).length

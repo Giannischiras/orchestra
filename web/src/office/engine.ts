@@ -37,7 +37,7 @@ function hash(s: string): number {
 }
 
 /** everyone is in the office from the start; agents take over the person with their role */
-const RESIDENTS = ['explorer', 'researcher', 'checker', 'architect', 'coder', 'tester', 'reviewer', 'security', 'docs']
+const RESIDENTS = ['explorer', 'researcher', 'checker', 'architect', 'designer', 'coder', 'tester', 'reviewer', 'security', 'docs']
 
 const pick = <T,>(list: T[], h: number) => list[h % list.length]
 
@@ -70,6 +70,8 @@ function lookFor(role: string, id: string): Look {
       return { ...base, top: 'long_sleeved_shirt', topColor: '#e8e6e0', jacket: 'vest', jacketColor: '#3f6f5a', lanyard: '#e0b13f', pantsColor: '#2f3442' }
     case 'architect':
       return { ...base, top: 'turtleneck', topColor: '#2b2b33', glasses: true, pantsColor: '#3d3a52' }
+    case 'designer':
+      return { ...base, top: 'tshirt', topColor: '#f0ece2', jacket: 'blazer', jacketColor: '#c2477f', pantsColor: '#2b2b33' }
     case 'coder':
       return { ...base, top: 'tshirt', topColor: pick(['#4f86d8', '#6a5acd', '#3f7cc9', '#5aa0e0'], h >>> 3), pantsColor: '#2f3442' }
     case 'tester':

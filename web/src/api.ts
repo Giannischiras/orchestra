@@ -1,4 +1,4 @@
-import type { DesignSet, Todo, TodoOp, AgentLine, Ask, Changes, Finding, GithubStatus, Mode, Page, Presentation, Preview, PreviewWay, Report, Project, RoleInfo, RunEvent, RunInfo, SkillStatus, UndoPlan } from './types'
+import type { DesignSet, Todo, TodoOp, AgentLine, Ask, Changes, Finding, GithubStatus, Mode, Options, Page, Presentation, Preview, PreviewWay, Report, Project, RoleInfo, RunEvent, RunInfo, SkillStatus, UndoPlan } from './types'
 
 export interface Session {
   token: string
@@ -55,8 +55,8 @@ type PreviewState = { ways: PreviewWay[]; now: Preview | null }
 export const api = {
   projects: () => call<Project[]>('/api/projects'),
   saveMember: (role: string, model: string | undefined, note: string) => call<RoleInfo[]>('/api/team', post({ role, model, note })),
-  options: () => call<{ freeCommands: boolean }>('/api/options'),
-  saveOptions: (o: { freeCommands: boolean }) => call<{ freeCommands: boolean }>('/api/options', post(o)),
+  options: () => call<Options>('/api/options'),
+  saveOptions: (o: Partial<Options>) => call<Options>('/api/options', post(o)),
   skills: () => call<SkillStatus>('/api/skills'),
   installSkills: () => call<SkillStatus>('/api/skills/install', { method: 'POST' }),
   locations: () => call<{ locations: { label: string; path: string }[]; default: string }>('/api/locations'),
@@ -77,11 +77,16 @@ export const api = {
   push: (path: string, force = false) => call<GithubStatus>('/api/project/github/push', post({ path, force })),
   setVisibility: (path: string, visibility: string) => call<GithubStatus>('/api/project/github/visibility', post({ path, visibility })),
   runs: () => call<RunInfo[]>('/api/runs'),
-  start: (body: { repo: string; prompt: string; permissionMode: string; hours?: number; mode?: Mode; cols: number; rows: number }) =>
+  start: (body: { repo: string; prompt: string; open?: boolean; permissionMode: string; hours?: number; mode?: Mode; cols: number; rows: number }) =>
     call<RunInfo>('/api/runs', post(body)),
+  /** wakes Claude Code up so that you can type in its terminal */
+  open: (id: string, cols: number, rows: number) => call<{ ok: boolean }>(`/api/runs/${id}/open`, post({ cols, rows })),
   stop: (id: string) => call<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: 'POST' }),
   auto: (id: string, hours: number, mode: Mode = 'build') => call<{ ok: boolean }>(`/api/runs/${id}/auto`, post({ hours, mode })),
   presentations: (path: string) => call<Presentation[]>('/api/project/presentations' + q(path)),
+  presentation: (id: string) => call<Presentation>(`/api/runs/${id}/presentation`),
+  dropPresentation: (id: string) => call<{ ok: boolean }>(`/api/runs/${id}/presentation`, { method: 'POST' }),
+  picture: (path: string, file: string) => call<{ type: string; data: string }>(`/api/project/picture${q(path)}&file=${encodeURIComponent(file)}`),
   undoPlan: (id: string, seq: number) => call<UndoPlan>(`/api/runs/${id}/undo?seq=${seq}`),
   undo: (id: string, seq: number, now: string) => call<{ ok: boolean }>(`/api/runs/${id}/undo`, post({ seq, now })),
   addFile: (path: string, name: string, data: string) => call<{ file: string }>('/api/project/file', post({ path, name, data })),

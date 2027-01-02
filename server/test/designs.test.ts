@@ -42,3 +42,17 @@ it('lets a coder write a design, and nobody who only reads', () => {
   expect(call('coder').allow).toBe(true)
   for (const r of ['reviewer', 'researcher', undefined]) expect(call(r).allow).toBe(false)
 })
+
+it('lets the designer write designs and nothing else', () => {
+  const write = (f: string) => checkTool({ tool: 'Write', input: { file_path: path.join(dir, f) }, agentType: 'designer' }, dir).allow
+  expect(write('.orchestra/designs/home/a.html')).toBe(true)
+  expect(write('.orchestra/designs/home/guide.md')).toBe(true)
+  for (const f of ['src/App.tsx', '.orchestra/memory.md', '.orchestra/designs/../memory.md', '.orchestra/designs-old/a.html']) expect(write(f), f).toBe(false)
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true })
+  fs.mkdirSync(path.join(dir, '.orchestra/designs'), { recursive: true })
+  fs.symlinkSync(path.join(dir, 'src'), path.join(dir, '.orchestra/designs/out'))
+  expect(write('.orchestra/designs/out/App.tsx')).toBe(false)
+  const bash = (command: string) => checkTool({ tool: 'Bash', input: { command }, agentType: 'designer' }, dir).allow
+  expect(bash('python3 -m http.server 8123 --bind 127.0.0.1')).toBe(true)
+  expect(bash('echo x > src/App.tsx')).toBe(false)
+})

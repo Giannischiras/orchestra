@@ -66,6 +66,13 @@ describe('finishing', () => {
     expect(notDoneYet([start, search, page('https://a.com')], 'a', 'researcher')).toMatch(/only 1 page\./)
     expect(notDoneYet([start, search, page('https://a.com'), page('https://b.com'), page('https://c.com')], 'a', 'researcher')).toBeUndefined()
   })
+  it('makes the designer look at the design', () => {
+    const page = ev('tool', { tool: 'Write', text: 'writing .orchestra/designs/home/a.html' })
+    const shot = ev('tool', { tool: 'mcp__plugin_playwright_playwright__browser_take_screenshot' })
+    expect(notDoneYet([start, shot, page], 'a', 'designer')).toMatch(/did not look/)
+    expect(notDoneYet([start, page, shot], 'a', 'designer')).toBeUndefined()
+    expect(notDoneYet([start, ev('tool', { tool: 'Write', text: 'writing .orchestra/designs/home/guide.md' })], 'a', 'designer')).toBeUndefined()
+  })
   it('sends thin briefs back, only for researchers', () => {
     expect(thinBrief('researcher', 'look up X')).toMatch(/too thin/)
     expect(thinBrief('researcher', 'x'.repeat(400))).toBeUndefined()
@@ -86,16 +93,19 @@ it('keeps each report as its own file', () => {
 it('research goes wide, deep, gets checked, then closes gaps', () => {
   const a = newAuto(1, 0, 'research')
   const at = (f: number) => a.startedAt + f * (a.until - a.startedAt)
-  expect(researchPhase(a, at(0.1), false)).toMatch(/^WIDE/)
-  expect(researchPhase(a, at(0.5), false)).toMatch(/^DEEP/)
-  expect(researchPhase(a, at(0.8), false)).toMatch(/^CHECK/)
-  expect(researchPhase(a, at(0.8), true)).toMatch(/^CLOSE/)
+  expect(researchPhase(a, at(0.1), false)).toContain('DECIDE, WIDE')
+  expect(researchPhase(a, at(0.5), false)).toContain('DECIDE, DEEP')
+  expect(researchPhase(a, at(0.8), false)).toContain('DECIDE, CHECK')
+  expect(researchPhase(a, at(0.8), true)).toContain('DECIDE, CLOSE')
+  // a list grows for most of the time, and is checked at the end
+  expect(researchPhase(a, at(0.6), true)).toContain('keep adding finds')
+  expect(researchPhase(a, at(0.8), true)).toContain('rank all of them')
 })
 
-it('research ends early when nobody has anything left to look up', () => {
-  const a = { ...newAuto(1, 0, 'research'), empty: 2 }
-  expect(nextStep(a, { now: 60_000, idleSince: 0, lastSign: 0, presented: false })).toBe('wrap')
-  expect(nextStep({ ...a, mode: 'build' }, { now: 60_000, idleSince: 0, lastSign: 0, presented: false })).toBe('round')
+it('research goes on until the time is up, also after rounds that found nothing', () => {
+  const a = { ...newAuto(1, 0, 'research'), empty: 3 }
+  expect(nextStep(a, { now: 60_000, idleSince: 0, lastSign: 0, presented: false })).toBe('round')
+  expect(nextStep({ ...a, empty: 4 }, { now: 60_000, idleSince: 0, lastSign: 0, presented: false })).toBe('round')
 })
 
 it('a presentation cannot link to a page nobody opened, also not through an edit', () => {
@@ -104,5 +114,6 @@ it('a presentation cannot link to a page nobody opened, also not through an edit
     handleHook(run, { hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { file_path: '/tmp/p/.orchestra/presentation.json', ...input } } as never).event
   expect(ask('Edit', { old_string: 'a', new_string: '"link": "https://b.com/y"' })?.text).toMatch(/nobody opened/)
   expect(ask('Write', { content: '{"link": "https://b.com/y"}' })?.text).toMatch(/nobody opened/)
+  expect(ask('Write', { content: '{"rows": [["CERN", "[open](https://c.com/z)"]]}' })?.text ?? '').not.toBe('')
   expect(ask('Edit', { old_string: 'a', new_string: '"link": "https://a.com/x"' })?.text ?? '').not.toMatch(/nobody opened/)
 })

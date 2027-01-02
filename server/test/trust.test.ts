@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asksTrust, chooseYes, selected } from '../src/trust.js'
+import { asksTrust, atPrompt, chooseYes, selected } from '../src/trust.js'
 
 // what Claude Code really writes
 const dialog = (yes: boolean) =>
@@ -30,5 +30,13 @@ describe('trust question', () => {
     const keys: string[] = []
     expect(await chooseYes(() => dialog(false), (k) => keys.push(k))).toBe(false)
     expect(keys).not.toContain('\r')
+  })
+})
+
+describe('ready to type', () => {
+  it('knows the line where you type from the first questions', () => {
+    expect(atPrompt('\x1b[2m⏵⏵ accept edits on\x1b[0m (shift+tab\x1b[1Cto cycle)')).toBe(true)
+    expect(atPrompt('? for shortcuts')).toBe(true)
+    expect(atPrompt('Trust this folder? ❯ No, exit  Yes, I trust this folder  enter to confirm')).toBe(false)
   })
 })
